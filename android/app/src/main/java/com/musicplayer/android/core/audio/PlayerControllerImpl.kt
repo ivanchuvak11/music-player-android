@@ -277,7 +277,7 @@ class PlayerControllerImpl(
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
                 if (!isNetworkError && !isExpiredStreamPlaybackError(error)) {
                     val failingTrack = _playbackState.value.currentTrack
-                    if (failingTrack != null && !failingTrack.isLiveStream && !failingTrack.isLocal) {
+                    if (failingTrack != null && !failingTrack.isLiveStream) {
                         UnplayableTrackRegistry.markUnplayable(failingTrack.id, context)
                     }
                 }

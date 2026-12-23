@@ -123,7 +123,6 @@ class LocalAudioScanner(private val context: Context) {
                         checkString.endsWith(".ogg") ||
                         checkString.endsWith(".opus") ||
                         checkString.endsWith(".webm") ||
-                        checkString.endsWith(".wma") ||
                         checkString.isBlank() // If neither DATA nor DISPLAY_NAME is readable, pass through
 
                     if (!isAudioExtension) {
@@ -131,6 +130,9 @@ class LocalAudioScanner(private val context: Context) {
                     }
 
                     val id = if (idColumn != -1) cursor.getLong(idColumn) else continue
+                    if (UnplayableTrackRegistry.isUnplayable("local_$id")) {
+                        continue
+                    }
                     val title = if (titleColumn != -1) cursor.getString(titleColumn) ?: "Unknown" else "Unknown"
                     val artist = if (artistColumn != -1) cursor.getString(artistColumn) ?: "Unknown" else "Unknown"
                     val duration = if (durationColumn != -1) cursor.getLong(durationColumn) else 0L
@@ -146,6 +148,15 @@ class LocalAudioScanner(private val context: Context) {
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
+
+                    val isReadable = try {
+                        context.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { it.length != 0L } ?: false
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!isReadable) {
+                        continue
+                    }
 
                     // Fix #9: Scoped storage compliant album art fallback (supports both album art URI and direct contentUri for ID3 extractor)
                     val albumArtUri = if (albumId > 0) {
