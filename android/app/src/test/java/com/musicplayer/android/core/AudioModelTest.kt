@@ -609,6 +609,37 @@ class AudioModelTest {
         assertFalse(com.musicplayer.android.core.audio.SleepTimer.isActive.value)
         assertEquals(0L, com.musicplayer.android.core.audio.SleepTimer.remainingSeconds.value)
     }
+
+    @Test
+    fun testAreTrackIdsEqualRejectsCrossSourceCollisions() {
+        assertFalse(com.musicplayer.android.core.audio.areTrackIdsEqual("jamendo_123", "soundcloud_123"))
+        assertFalse(com.musicplayer.android.core.audio.areTrackIdsEqual("local_42", "youtube_42"))
+        assertTrue(com.musicplayer.android.core.audio.areTrackIdsEqual("youtube_abc", "abc"))
+        assertTrue(com.musicplayer.android.core.audio.areTrackIdsEqual("youtube_abc", "youtube_abc"))
+        assertFalse(com.musicplayer.android.core.audio.areTrackIdsEqual("youtube_", "soundcloud_"))
+    }
+
+    @Test
+    fun testIsLikelyRadioTrackAvoidsFalsePositives() {
+        assertFalse(com.musicplayer.android.core.audio.isLikelyRadioTrack("youtube_123", "https://example.com/radiohead-creep.mp3", 0L, false))
+        assertFalse(com.musicplayer.android.core.audio.isLikelyRadioTrack("soundcloud_99", "https://example.com/radioactive", 0L, false))
+        assertFalse(com.musicplayer.android.core.audio.isLikelyRadioTrack("local_7", "content://media/external/audio/radio/7", 0L, true))
+        assertFalse(com.musicplayer.android.core.audio.isLikelyRadioTrack("stream_1", "https://radio.example.com/track", 180_000L, false))
+        assertTrue(com.musicplayer.android.core.audio.isLikelyRadioTrack("radio_hitfm", "https://online.hitfm.ua/HitFM", 0L, false))
+        assertTrue(com.musicplayer.android.core.audio.isLikelyRadioTrack("custom_1", "http://example.com/radio/stream", 0L, false))
+    }
+
+    @Test
+    fun testFromMediaItemRestoresCanonicalYouTubeUrl() {
+        val mediaItem = androidx.media3.common.MediaItem.Builder()
+            .setMediaId("youtube_dQw4w9WgXcQ")
+            .setUri("https://rr1---sn-4g5e6ns7.googlevideo.com/videoplayback?expire=1")
+            .build()
+        val restored = AudioTrack.fromMediaItem(mediaItem, durationMs = 212_000L)
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", restored.audioUrl)
+        assertFalse(restored.isLiveStream)
+        assertFalse(restored.isLocal)
+    }
 }
 
 

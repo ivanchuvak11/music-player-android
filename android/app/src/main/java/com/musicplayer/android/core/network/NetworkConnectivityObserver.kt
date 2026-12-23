@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -24,11 +23,16 @@ class NetworkConnectivityObserver(
     override val isOnline: Flow<Boolean> = callbackFlow {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                trySend(true)
+                trySend(hasValidatedInternet(network) || isCurrentlyConnected())
             }
 
             override fun onLost(network: Network) {
-                trySend(isCurrentlyConnected())
+                val active = runCatching { connectivityManager.activeNetwork }.getOrNull()
+                if (active == null || active == network) {
+                    trySend(false)
+                } else {
+                    trySend(isCurrentlyConnected())
+                }
             }
 
             override fun onUnavailable() {
@@ -39,7 +43,8 @@ class NetworkConnectivityObserver(
                 network: Network,
                 networkCapabilities: NetworkCapabilities
             ) {
-                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 trySend(hasInternet)
             }
         }
@@ -47,26 +52,35 @@ class NetworkConnectivityObserver(
         // Send initial state immediately
         trySend(isCurrentlyConnected())
 
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-
-        connectivityManager.registerNetworkCallback(request, callback)
+        val registered = try {
+            connectivityManager.registerDefaultNetworkCallback(callback)
+            true
+        } catch (_: Exception) {
+            trySend(isCurrentlyConnected())
+            false
+        }
 
         awaitClose {
-            try {
-                connectivityManager.unregisterNetworkCallback(callback)
-            } catch (e: Exception) {
-                // Ignore if already unregistered or system service disconnected
+            if (registered) {
+                try {
+                    connectivityManager.unregisterNetworkCallback(callback)
+                } catch (_: Exception) {
+                    // Ignore if already unregistered or system service disconnected
+                }
             }
         }
     }.distinctUntilChanged()
 
     fun observe(): Flow<Boolean> = isOnline
 
+    private fun hasValidatedInternet(network: Network): Boolean {
+        val capabilities = runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull() ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
     fun isCurrentlyConnected(): Boolean {
-        val activeNetwork = connectivityManager.activeNetwork ?: return false
-        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val activeNetwork = runCatching { connectivityManager.activeNetwork }.getOrNull() ?: return false
+        return hasValidatedInternet(activeNetwork)
     }
 }

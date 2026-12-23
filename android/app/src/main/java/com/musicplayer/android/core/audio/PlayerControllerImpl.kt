@@ -2,13 +2,14 @@ package com.musicplayer.android.core.audio
 
 import android.content.ComponentName
 import android.content.Context
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,6 +42,7 @@ class PlayerControllerImpl(
 
     private val controllerJob = kotlinx.coroutines.SupervisorJob()
     private val scope: CoroutineScope = externalScope ?: CoroutineScope(Dispatchers.Main.immediate + controllerJob)
+    private val connectivityObserver = com.musicplayer.android.core.network.NetworkConnectivityObserver(context.applicationContext)
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -49,9 +51,12 @@ class PlayerControllerImpl(
     override val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
 
     private var currentQueue: List<AudioTrack> = emptyList()
+    private var lastLoadedToControllerQueue: List<AudioTrack> = emptyList()
     private var progressJob: Job? = null
     private var fadeJob: Job? = null
     private var retryJob: Job? = null
+    private var connectRetryJob: Job? = null
+    private var connectRetryAttempts = 0
     private var pendingShuffleMode: Boolean? = null
     private var pendingRepeatMode: Int? = null
     private var pendingSeekPositionMs: Long? = null
@@ -68,7 +73,7 @@ class PlayerControllerImpl(
     init {
         initializeController()
         scope.launch {
-            com.musicplayer.android.core.network.NetworkConnectivityObserver(context).observe()
+            connectivityObserver.observe()
                 .distinctUntilChanged()
                 .collect { isConnected ->
                     if (isConnected && pendingNetworkRecovery) {
@@ -82,6 +87,37 @@ class PlayerControllerImpl(
         }
     }
 
+    private fun syncQueueFromController(controller: MediaController) {
+        val count = controller.mediaItemCount
+        if (count == 0) {
+            if (currentQueue.isNotEmpty() || lastLoadedToControllerQueue.isNotEmpty()) {
+                currentQueue = emptyList()
+                lastLoadedToControllerQueue = emptyList()
+            }
+            return
+        }
+        val previous = currentQueue
+        val restored = ArrayList<AudioTrack>(count)
+        for (i in 0 until count) {
+            val item = controller.getMediaItemAt(i)
+            val dur = if (i == controller.currentMediaItemIndex) {
+                controller.duration.coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val existing = previous.find { areTrackIdsEqual(it.id, item.mediaId) }
+            restored.add(
+                if (existing != null) {
+                    if (dur > 0L && existing.durationMs <= 0L) existing.copy(durationMs = dur) else existing
+                } else {
+                    AudioTrack.fromMediaItem(item, dur)
+                }
+            )
+        }
+        currentQueue = restored
+        lastLoadedToControllerQueue = restored
+    }
+
     private fun initializeController() {
         val sessionToken = SessionToken(context, ComponentName(context, MusicPlayerService::class.java))
         controllerFuture = MediaController.Builder(context, sessionToken).buildAsync()
@@ -89,17 +125,11 @@ class PlayerControllerImpl(
             try {
                 mediaController = controllerFuture?.get()
                 val controller = mediaController ?: return@addListener
+                connectRetryAttempts = 0
 
                 // Fix #5: Sync local queue from service's actual item count on reconnect
                 if (controller.mediaItemCount > 0 && currentQueue.isEmpty()) {
-                    val restored = mutableListOf<AudioTrack>()
-                    for (i in 0 until controller.mediaItemCount) {
-                        val item = controller.getMediaItemAt(i)
-                        val dur = if (i == controller.currentMediaItemIndex)
-                            controller.duration.coerceAtLeast(0L) else 0L
-                        restored.add(AudioTrack.fromMediaItem(item, dur))
-                    }
-                    currentQueue = restored
+                    syncQueueFromController(controller)
                 }
 
                 // Apply pending shuffle/repeat preferences
@@ -127,12 +157,27 @@ class PlayerControllerImpl(
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
+                if (connectRetryAttempts < 3) {
+                    val delayMs = 1000L shl connectRetryAttempts
+                    connectRetryAttempts++
+                    connectRetryJob?.cancel()
+                    connectRetryJob = scope.launch {
+                        delay(delayMs)
+                        initializeController()
+                    }
+                }
             }
-        }, MoreExecutors.directExecutor())
+        }, ContextCompat.getMainExecutor(context))
     }
 
     private fun setupPlayerListener() {
         mediaController?.addListener(object : Player.Listener {
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                val controller = mediaController ?: return
+                syncQueueFromController(controller)
+                updateState()
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updateState()
                 if (isPlaying) {
@@ -145,6 +190,7 @@ class PlayerControllerImpl(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 updateState()
                 if (playbackState == Player.STATE_READY) {
+                    UnplayableTrackRegistry.clearIfPlayable(mediaController?.currentMediaItem?.mediaId, context)
                     consecutiveErrors = 0
                     retryJob?.cancel()
                     retryJob = null
@@ -158,9 +204,10 @@ class PlayerControllerImpl(
                         if (controller.hasNextMediaItem()) {
                             controller.seekToNextMediaItem()
                             controller.play()
-                        } else if (currentQueue.isNotEmpty()) {
+                        } else if (currentQueue.isNotEmpty() && !controller.shuffleModeEnabled) {
                             val activeMediaId = controller.currentMediaItem?.mediaId
-                            val currentIndex = currentQueue.indexOfFirst { areTrackIdsEqual(it.id, activeMediaId) }
+                            val currentIndex = controller.currentMediaItemIndex.takeIf { it in currentQueue.indices }
+                                ?: currentQueue.indexOfFirst { areTrackIdsEqual(it.id, activeMediaId) }
                             if (currentIndex in 0 until currentQueue.lastIndex) {
                                 // Next item exists in queue: advance and play
                                 setQueue(currentQueue, startIndex = currentIndex + 1, autoPlay = true)
@@ -203,7 +250,7 @@ class PlayerControllerImpl(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                val isRealDeviceOffline = !com.musicplayer.android.core.network.NetworkConnectivityObserver(context).isCurrentlyConnected()
+                val isRealDeviceOffline = !connectivityObserver.isCurrentlyConnected()
 
                 val message = if (isRealDeviceOffline) {
                     "Немає підключення до мережі. Ви можете слухати збережені пісні та музику з пам'яті пристрою офлайн."
@@ -226,17 +273,32 @@ class PlayerControllerImpl(
 
                 pendingNetworkRecovery = false
 
+                val isNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                if (!isNetworkError && !isExpiredStreamPlaybackError(error)) {
+                    val failingTrack = _playbackState.value.currentTrack
+                    if (failingTrack != null && !failingTrack.isLiveStream && !failingTrack.isLocal) {
+                        UnplayableTrackRegistry.markUnplayable(failingTrack.id, context)
+                    }
+                }
+
                 // Auto-skip to next playable track in queue when a stream fails online, up to maxConsecutiveErrors
                 val controller = mediaController
                 if (controller != null && controller.hasNextMediaItem()) {
                     consecutiveErrors++
                     if (consecutiveErrors <= maxConsecutiveErrors) {
                         retryJob?.cancel()
-                        val retryDelayMs = if (isExpiredStreamPlaybackError(error)) 2600L else 1200L
+                        val retryDelayMs = if (isExpiredStreamPlaybackError(error)) 5000L else 1400L
                         retryJob = scope.launch {
                             delay(retryDelayMs)
-                            val activeController = mediaController
-                            if (activeController != null && activeController.hasNextMediaItem()) {
+                            val activeController = mediaController ?: return@launch
+                            if (activeController.isPlaying ||
+                                activeController.playbackState == Player.STATE_BUFFERING ||
+                                activeController.playbackState == Player.STATE_READY
+                            ) {
+                                return@launch
+                            }
+                            if (activeController.hasNextMediaItem()) {
                                 activeController.seekToNextMediaItem()
                                 activeController.play()
                             }
@@ -260,14 +322,14 @@ class PlayerControllerImpl(
                     val currentPos = controller.currentPosition.coerceAtLeast(0L)
                     val dur = controller.duration.coerceAtLeast(0L)
                     val currentState = _playbackState.value
-                    if (kotlin.math.abs(currentState.currentPositionMs - currentPos) >= 200L || currentState.durationMs != dur) {
+                    if (kotlin.math.abs(currentState.currentPositionMs - currentPos) >= 80L || currentState.durationMs != dur) {
                         _playbackState.value = currentState.copy(
                             currentPositionMs = currentPos,
                             durationMs = dur
                         )
                     }
                 }
-                delay(500)
+                delay(125)
             }
         }
     }
@@ -297,6 +359,7 @@ class PlayerControllerImpl(
             currentPositionMs = controller.currentPosition.coerceAtLeast(0L),
             durationMs = controller.duration.coerceAtLeast(0L),
             isBuffering = controller.playbackState == Player.STATE_BUFFERING,
+            isEnded = controller.playbackState == Player.STATE_ENDED,
             queue = currentQueue,
             hasNext = controller.hasNextMediaItem(),
             hasPrevious = controller.hasPreviousMediaItem(),
@@ -320,6 +383,10 @@ class PlayerControllerImpl(
     override fun pause() {
         val controller = mediaController ?: return
         fadeJob?.cancel()
+        retryJob?.cancel()
+        retryJob = null
+        consecutiveErrors = 0
+        pendingNetworkRecovery = false
         _playbackState.value = _playbackState.value.copy(isPlaying = false)
         controller.pause()
         updateState()
@@ -328,6 +395,7 @@ class PlayerControllerImpl(
     override fun playNext() {
         _playbackState.value = _playbackState.value.copy(errorMessage = null)
         consecutiveErrors = 0
+        pendingNetworkRecovery = false
         retryJob?.cancel()
         retryJob = null
         val controller = mediaController ?: return
@@ -345,6 +413,7 @@ class PlayerControllerImpl(
     override fun playPrevious() {
         _playbackState.value = _playbackState.value.copy(errorMessage = null)
         consecutiveErrors = 0
+        pendingNetworkRecovery = false
         retryJob?.cancel()
         retryJob = null
         val controller = mediaController ?: return
@@ -367,11 +436,15 @@ class PlayerControllerImpl(
     }
 
     override fun setQueue(tracks: List<AudioTrack>, startIndex: Int, autoPlay: Boolean, startPositionMs: Long) {
-        val previousQueue = currentQueue
         currentQueue = tracks
+        retryJob?.cancel()
+        retryJob = null
+        consecutiveErrors = 0
+        pendingNetworkRecovery = false
         _playbackState.value = _playbackState.value.copy(errorMessage = null)
         if (tracks.isEmpty()) {
             pendingQueue = null
+            lastLoadedToControllerQueue = emptyList()
             mediaController?.clearMediaItems()
             updateState()
             return
@@ -391,27 +464,31 @@ class PlayerControllerImpl(
         val currentMediaItem = controller.currentMediaItem
         val isAlreadyTargetTrack = currentMediaItem != null && areTrackIdsEqual(currentMediaItem.mediaId, targetTrack.id)
 
-        // Check if queue has identical tracks
-        val isSameQueue = previousQueue.size == tracks.size &&
-                previousQueue.zip(tracks).all { areTrackIdsEqual(it.first.id, it.second.id) }
+        // Check if queue loaded in controller matches requested tracks
+        val isSameQueue = controller.mediaItemCount == tracks.size &&
+                lastLoadedToControllerQueue.size == tracks.size &&
+                lastLoadedToControllerQueue.zip(tracks).all { areTrackIdsEqual(it.first.id, it.second.id) }
 
-        if (isAlreadyTargetTrack && explicitStartPos == null) {
-            if (isSameQueue) {
-                // Same track and queue already loaded: toggle play/pause instead of rewinding to 0ms
-                if (controller.isPlaying) {
-                    pause()
-                } else {
-                    play()
-                }
+        if (isAlreadyTargetTrack && explicitStartPos == null && isSameQueue) {
+            if (!autoPlay) {
                 updateState()
                 return
             }
+            // Same track and queue already loaded: toggle play/pause instead of rewinding to 0ms
+            if (controller.isPlaying) {
+                pause()
+            } else {
+                play()
+            }
+            updateState()
+            return
         }
 
         val mediaItems = tracks.map { it.toMediaItem() }
         // If track is already loaded but queue changed, retain current position instead of jumping to 0:00
         val actualStartPos = explicitStartPos ?: if (isAlreadyTargetTrack) controller.currentPosition.coerceAtLeast(0L) else 0L
 
+        lastLoadedToControllerQueue = tracks
         controller.setMediaItems(mediaItems, safeStartIndex, actualStartPos)
         controller.prepare()
         if (autoPlay) {
@@ -511,6 +588,7 @@ class PlayerControllerImpl(
         if (index in 0 until controller.mediaItemCount) {
             _playbackState.value = _playbackState.value.copy(errorMessage = null)
             consecutiveErrors = 0
+            pendingNetworkRecovery = false
             retryJob?.cancel()
             retryJob = null
             if (controller.currentMediaItemIndex != index) {
@@ -529,6 +607,7 @@ class PlayerControllerImpl(
                 val item = removeAt(fromIndex)
                 add(toIndex, item)
             }
+            lastLoadedToControllerQueue = currentQueue
             controller.moveMediaItem(fromIndex, toIndex)
             updateState()
         }
@@ -539,6 +618,7 @@ class PlayerControllerImpl(
         currentQueue = currentQueue + tracks
         val controller = mediaController
         if (controller != null) {
+            lastLoadedToControllerQueue = currentQueue
             controller.addMediaItems(tracks.map { it.toMediaItem() })
             updateState()
             val ytIds = tracks.take(3).map { it.id }
@@ -560,6 +640,7 @@ class PlayerControllerImpl(
         currentQueue = currentQueue + track
         val controller = mediaController
         if (controller != null) {
+            lastLoadedToControllerQueue = currentQueue
             controller.addMediaItem(track.toMediaItem())
             updateState()
             if (track.id.startsWith("youtube_") || track.id.contains("youtu")) {
@@ -581,6 +662,7 @@ class PlayerControllerImpl(
         val safeQueueSize = minOf(currentQueue.size, controller.mediaItemCount)
         if (index in 0 until safeQueueSize) {
             currentQueue = currentQueue.toMutableList().apply { removeAt(index) }
+            lastLoadedToControllerQueue = currentQueue
             controller.removeMediaItem(index)
             updateState()
         }
@@ -590,11 +672,14 @@ class PlayerControllerImpl(
         fadeJob?.cancel()
         retryJob?.cancel()
         retryJob = null
+        connectRetryJob?.cancel()
+        connectRetryJob = null
         stopProgressTracker()
         controllerJob.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         mediaController = null
         pendingQueue = null
         pendingSeekPositionMs = null
+        lastLoadedToControllerQueue = emptyList()
     }
 }

@@ -25,6 +25,7 @@ class SessionManager(context: Context) {
     private val appContext: Context = context.applicationContext
     private val isEncrypted: Boolean
     private val prefs: SharedPreferences
+    private val appPrefs: SharedPreferences
 
     // In-memory token cache: avoids repetitive AES-256 decryption calls through Android Keystore JNI
     @Volatile
@@ -37,13 +38,47 @@ class SessionManager(context: Context) {
         val (p, encrypted) = createPrefs(appContext)
         prefs = p
         isEncrypted = encrypted
+        appPrefs = appContext.getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
+        migrateNonSensitivePrefsToAppPrefs()
         cachedToken = if (isEncrypted) prefs.getString(KEY_AUTH_TOKEN, null) else null
         cachedRefreshToken = if (isEncrypted) prefs.getString(KEY_REFRESH_TOKEN, null) else null
+    }
+
+    private fun migrateNonSensitivePrefsToAppPrefs() {
+        try {
+            val all = prefs.all
+            if (all.isEmpty()) return
+            val secretKeys = setOf(KEY_AUTH_TOKEN, KEY_REFRESH_TOKEN, KEY_USER_ID, KEY_USERNAME, KEY_EMAIL)
+            val appEditor = appPrefs.edit()
+            val secEditor = prefs.edit()
+            var migratedAny = false
+            all.forEach { (k, v) ->
+                if (k !in secretKeys) {
+                    if (!appPrefs.contains(k)) {
+                        when (v) {
+                            is String -> appEditor.putString(k, v)
+                            is Boolean -> appEditor.putBoolean(k, v)
+                            is Int -> appEditor.putInt(k, v)
+                            is Long -> appEditor.putLong(k, v)
+                            is Float -> appEditor.putFloat(k, v)
+                        }
+                    }
+                    secEditor.remove(k)
+                    migratedAny = true
+                }
+            }
+            if (migratedAny) {
+                appEditor.apply()
+                secEditor.apply()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     companion object {
         private const val TAG = "SessionManager"
         private const val PREFS_NAME = "music_player_session_prefs"
+        private const val APP_PREFS_NAME = "music_player_app_prefs"
         private const val SECURE_PREFS_NAME = "music_player_secure_prefs"
         private const val KEY_AUTH_TOKEN = "key_auth_token"
         private const val KEY_REFRESH_TOKEN = "key_refresh_token"
@@ -54,6 +89,7 @@ class SessionManager(context: Context) {
         private const val KEY_SHUFFLE_MODE = "key_shuffle_mode"
         private const val KEY_REPEAT_MODE = "key_repeat_mode"
         private const val KEY_AUTOPLAY_ENABLED = "key_autoplay_enabled"
+        private const val KEY_LYRICS_HINT_SEEN = "key_lyrics_hint_seen"
 
         // Equalizer persistence keys
         private const val KEY_EQ_ENABLED = "key_eq_enabled"
@@ -148,18 +184,22 @@ class SessionManager(context: Context) {
             }
         }
 
+        private fun createEncryptedPrefs(ctx: Context): SharedPreferences {
+            val masterKey = MasterKey.Builder(ctx)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                ctx,
+                SECURE_PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }
+
         private fun createPrefs(ctx: Context): Pair<SharedPreferences, Boolean> {
             return try {
-                val masterKey = MasterKey.Builder(ctx)
-                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                    .build()
-                val securePrefs = EncryptedSharedPreferences.create(
-                    ctx,
-                    SECURE_PREFS_NAME,
-                    masterKey,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                )
+                val securePrefs = createEncryptedPrefs(ctx)
 
                 // One-time automatic migration: transfer JWT, username, email, server URL, and settings
                 val oldPrefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -183,7 +223,19 @@ class SessionManager(context: Context) {
 
                 Pair(securePrefs, true)
             } catch (e: Exception) {
-                Log.e(TAG, "Keystore/EncryptedSharedPreferences unavailable: ${e.message}", e)
+                Log.e(TAG, "Keystore/EncryptedSharedPreferences corrupted, attempting reset: ${e.message}", e)
+                // Attempt single recovery by wiping corrupted encrypted prefs file and recreating
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        ctx.deleteSharedPreferences(SECURE_PREFS_NAME)
+                    } else {
+                        ctx.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+                    }
+                    val recreated = createEncryptedPrefs(ctx)
+                    return Pair(recreated, true)
+                } catch (retryErr: Exception) {
+                    Log.e(TAG, "EncryptedSharedPreferences recovery failed: ${retryErr.message}", retryErr)
+                }
                 // Fallback to standard SharedPreferences for non-sensitive preferences only; token won't be stored in plaintext
                 Pair(ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), false)
             }
@@ -271,66 +323,51 @@ class SessionManager(context: Context) {
             remove(KEY_EMAIL)
             apply()
         }
-        // Also wipe unencrypted old storage if anything lingered
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+        // Only wipe legacy auth keys if fallback prefs are used — never wipe appPrefs (queues, EQ, history)
+        if (!isEncrypted) {
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+                remove(KEY_AUTH_TOKEN)
+                remove(KEY_REFRESH_TOKEN)
+                remove(KEY_USER_ID)
+                remove(KEY_USERNAME)
+                remove(KEY_EMAIL)
+                apply()
+            }
+        }
     }
 
-    // Server Configuration
+    // Server Configuration (fixed single backend server)
     fun getBaseUrl(): String {
-        return prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL
+        return DEFAULT_BASE_URL
     }
 
-    fun saveBaseUrl(url: String) {
-        val normalized = if (url.endsWith("/")) url else "$url/"
-        val isDebug = try {
-            (appContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        } catch (e: Exception) {
-            false
-        }
-        val uriHost = try {
-            java.net.URI(normalized).host.orEmpty()
-        } catch (e: Exception) {
-            ""
-        }
-        val isLocalOrPrivateIp = uriHost == "localhost" ||
-            uriHost == "10.0.2.2" ||
-            uriHost == "127.0.0.1" ||
-            uriHost.startsWith("192.168.") ||
-            uriHost.startsWith("10.") ||
-            uriHost.matches(Regex("""^172\.(1[6-9]|2[0-9]|3[0-1])\..*"""))
-
-        // In release builds, only prevent public cleartext HTTP URLs, but allow local Wi-Fi / dev IPs
-        if (!isDebug && !normalized.startsWith("https://") && !isLocalOrPrivateIp) {
-            Log.w(TAG, "Rejecting insecure public cleartext HTTP URL in release build: $normalized")
-            return
-        }
-        if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) return
-        prefs.edit().putString(KEY_BASE_URL, normalized).apply()
+    fun saveBaseUrl(@Suppress("UNUSED_PARAMETER") url: String) {
+        appPrefs.edit().putString(KEY_BASE_URL, DEFAULT_BASE_URL).apply()
     }
 
     // Playback Preferences Persistence
     fun getShuffleMode(): Boolean {
-        return prefs.getBoolean(KEY_SHUFFLE_MODE, false)
+        return appPrefs.getBoolean(KEY_SHUFFLE_MODE, false)
     }
 
     fun saveShuffleMode(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_SHUFFLE_MODE, enabled).apply()
+        appPrefs.edit().putBoolean(KEY_SHUFFLE_MODE, enabled).apply()
     }
 
     fun getRepeatMode(): Int {
-        return prefs.getInt(KEY_REPEAT_MODE, 0)
+        return appPrefs.getInt(KEY_REPEAT_MODE, 0)
     }
 
     fun saveRepeatMode(repeatMode: Int) {
-        prefs.edit().putInt(KEY_REPEAT_MODE, repeatMode).apply()
+        appPrefs.edit().putInt(KEY_REPEAT_MODE, repeatMode).apply()
     }
 
     fun getAutoplayEnabled(): Boolean {
-        return prefs.getBoolean(KEY_AUTOPLAY_ENABLED, true)
+        return appPrefs.getBoolean(KEY_AUTOPLAY_ENABLED, true)
     }
 
     fun saveAutoplayEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_AUTOPLAY_ENABLED, enabled).apply()
+        appPrefs.edit().putBoolean(KEY_AUTOPLAY_ENABLED, enabled).apply()
     }
 
     // Equalizer State Persistence
@@ -341,7 +378,7 @@ class SessionManager(context: Context) {
         bandLevels: Map<Short, Short>,
         loudnessGain: Int = 0
     ) {
-        prefs.edit().apply {
+        appPrefs.edit().apply {
             putBoolean(KEY_EQ_ENABLED, enabled)
             putString(KEY_EQ_PRESET, preset)
             putInt(KEY_EQ_BASS_BOOST, bassBoost.toInt())
@@ -353,22 +390,27 @@ class SessionManager(context: Context) {
         }
     }
 
-    fun getEqualizerEnabled(): Boolean = prefs.getBoolean(KEY_EQ_ENABLED, false)
-    fun getEqualizerPreset(): String = prefs.getString(KEY_EQ_PRESET, "Звичайний") ?: "Звичайний"
-    fun getEqualizerBassBoost(): Short = prefs.getInt(KEY_EQ_BASS_BOOST, 0).toShort()
-    fun getEqualizerLoudnessGain(): Int = prefs.getInt(KEY_EQ_LOUDNESS_GAIN, 0)
+    fun getEqualizerEnabled(): Boolean = appPrefs.getBoolean(KEY_EQ_ENABLED, false)
+    fun getEqualizerPreset(): String = appPrefs.getString(KEY_EQ_PRESET, "Звичайний") ?: "Звичайний"
+    fun getEqualizerBassBoost(): Short = appPrefs.getInt(KEY_EQ_BASS_BOOST, 0).toShort()
+    fun getEqualizerLoudnessGain(): Int = appPrefs.getInt(KEY_EQ_LOUDNESS_GAIN, 0)
+
+    fun hasSeenLyricsHint(): Boolean = appPrefs.getBoolean(KEY_LYRICS_HINT_SEEN, false)
+    fun markLyricsHintSeen() {
+        appPrefs.edit().putBoolean(KEY_LYRICS_HINT_SEEN, true).apply()
+    }
     fun getEqualizerBandLevels(numberOfBands: Int = 5): Map<Short, Short> {
         val map = mutableMapOf<Short, Short>()
         for (i in 0 until numberOfBands) {
             val band = i.toShort()
-            map[band] = prefs.getInt("${KEY_EQ_BAND_PREFIX}$band", 0).toShort()
+            map[band] = appPrefs.getInt("${KEY_EQ_BAND_PREFIX}$band", 0).toShort()
         }
         return map
     }
 
     // Resume position & last track memory persistence
     fun saveLastPlaybackPosition(trackId: String, positionMs: Long) {
-        prefs.edit().apply {
+        appPrefs.edit().apply {
             putString(KEY_LAST_TRACK_ID, trackId)
             putLong(KEY_LAST_POSITION_MS, positionMs)
             apply()
@@ -376,7 +418,7 @@ class SessionManager(context: Context) {
     }
 
     fun saveLastPlayedTrack(track: AudioTrack, positionMs: Long) {
-        prefs.edit().apply {
+        appPrefs.edit().apply {
             putString(KEY_LAST_TRACK_ID, track.id)
             putString("last_track_title", track.title)
             putString("last_track_artist", track.artist)
@@ -391,15 +433,15 @@ class SessionManager(context: Context) {
     }
 
     fun getLastPlayedTrack(): Pair<AudioTrack, Long>? {
-        val id = prefs.getString(KEY_LAST_TRACK_ID, null) ?: return null
-        val title = prefs.getString("last_track_title", null) ?: return null
-        val artist = prefs.getString("last_track_artist", "") ?: ""
-        val url = prefs.getString("last_track_url", null) ?: return null
-        val artwork = prefs.getString("last_track_artwork", null)
-        val duration = prefs.getLong("last_track_duration", 0L)
-        val isLocal = prefs.getBoolean("last_track_is_local", true)
-        val isLive = prefs.getBoolean("last_track_is_live", false)
-        val pos = prefs.getLong(KEY_LAST_POSITION_MS, 0L)
+        val id = appPrefs.getString(KEY_LAST_TRACK_ID, null) ?: return null
+        val title = appPrefs.getString("last_track_title", null) ?: return null
+        val artist = appPrefs.getString("last_track_artist", "") ?: ""
+        val url = appPrefs.getString("last_track_url", null) ?: return null
+        val artwork = appPrefs.getString("last_track_artwork", null)
+        val duration = appPrefs.getLong("last_track_duration", 0L)
+        val isLocal = appPrefs.getBoolean("last_track_is_local", true)
+        val isLive = appPrefs.getBoolean("last_track_is_live", false)
+        val pos = appPrefs.getLong(KEY_LAST_POSITION_MS, 0L)
         val track = AudioTrack(
             id = id,
             title = title,
@@ -413,13 +455,13 @@ class SessionManager(context: Context) {
         return Pair(track, pos)
     }
 
-    fun getLastTrackId(): String? = prefs.getString(KEY_LAST_TRACK_ID, null)
-    fun getLastPositionMs(): Long = prefs.getLong(KEY_LAST_POSITION_MS, 0L)
+    fun getLastTrackId(): String? = appPrefs.getString(KEY_LAST_TRACK_ID, null)
+    fun getLastPositionMs(): Long = appPrefs.getLong(KEY_LAST_POSITION_MS, 0L)
 
     fun savePlaybackQueue(queue: List<AudioTrack>, currentIndex: Int) {
         if (queue.isEmpty()) return
         val (sliced, adjustedIndex) = sliceQueueWindow(queue, currentIndex)
-        prefs.edit().apply {
+        appPrefs.edit().apply {
             putString(KEY_LAST_QUEUE_JSON, serializeQueueToJson(sliced))
             putInt(KEY_LAST_QUEUE_INDEX, adjustedIndex)
             apply()
@@ -427,9 +469,9 @@ class SessionManager(context: Context) {
     }
 
     fun getLastPlaybackSession(): SavedPlaybackSession? {
-        val queue = deserializeQueueFromJson(prefs.getString(KEY_LAST_QUEUE_JSON, null))
+        val queue = deserializeQueueFromJson(appPrefs.getString(KEY_LAST_QUEUE_JSON, null))
         if (queue.isNotEmpty()) {
-            val savedIndex = prefs.getInt(KEY_LAST_QUEUE_INDEX, 0).coerceIn(0, queue.lastIndex)
+            val savedIndex = appPrefs.getInt(KEY_LAST_QUEUE_INDEX, 0).coerceIn(0, queue.lastIndex)
             val lastTrackId = getLastTrackId()
             val resolvedIndex = if (!lastTrackId.isNullOrBlank()) {
                 val matched = queue.indexOfFirst { it.id == lastTrackId }
@@ -452,7 +494,7 @@ class SessionManager(context: Context) {
     }
 
     fun getSearchHistory(): List<String> {
-        val raw = prefs.getString(KEY_SEARCH_HISTORY, null) ?: return emptyList()
+        val raw = appPrefs.getString(KEY_SEARCH_HISTORY, null) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
             buildList(arr.length()) {
@@ -490,12 +532,12 @@ class SessionManager(context: Context) {
     }
 
     fun clearSearchHistory() {
-        prefs.edit().remove(KEY_SEARCH_HISTORY).apply()
+        appPrefs.edit().remove(KEY_SEARCH_HISTORY).apply()
     }
 
     private fun saveSearchHistoryList(list: List<String>) {
         val arr = JSONArray()
         list.take(MAX_SEARCH_HISTORY).forEach { arr.put(it) }
-        prefs.edit().putString(KEY_SEARCH_HISTORY, arr.toString()).apply()
+        appPrefs.edit().putString(KEY_SEARCH_HISTORY, arr.toString()).apply()
     }
 }

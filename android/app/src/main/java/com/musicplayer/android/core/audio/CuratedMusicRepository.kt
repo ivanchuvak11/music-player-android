@@ -86,7 +86,7 @@ object CuratedMusicRepository {
             id = "curated_top_ua",
             title = "Топ Чарти України",
             description = "Найгарячіші новинки та улюблені хіти українського простору",
-            coverUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&q=80",
+            coverUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=1200&q=90",
             gradientColors = listOf(0xFF1E88E5, 0xFFFFD54F),
             searchQuery = "топ українських пісень"
         ),
@@ -94,7 +94,7 @@ object CuratedMusicRepository {
             id = "curated_chill_lofi",
             title = "Chill & Lofi Beats",
             description = "Затишний ритм для роботи, кодингу, читання та навчання",
-            coverUrl = "https://images.unsplash.com/photo-1518495973542-4542c06a5843?w=600&q=80",
+            coverUrl = "https://images.unsplash.com/photo-1518495973542-4542c06a5843?w=1200&q=90",
             gradientColors = listOf(0xFF6A1B9A, 0xFFAB47BC),
             searchQuery = "lofi chill beats for study coding"
         ),
@@ -102,7 +102,7 @@ object CuratedMusicRepository {
             id = "curated_rock_drive",
             title = "Drive & Heavy Rock",
             description = "Вибухова енергія, гітарні рифи та драйв для дороги",
-            coverUrl = "https://images.unsplash.com/photo-1498038432885-c6f3f1b912ee?w=600&q=80",
+            coverUrl = "https://images.unsplash.com/photo-1498038432885-c6f3f1b912ee?w=1200&q=90",
             gradientColors = listOf(0xFFD84315, 0xFFFF8A65),
             searchQuery = "drive heavy rock energy playlist"
         ),
@@ -110,7 +110,7 @@ object CuratedMusicRepository {
             id = "curated_gym_power",
             title = "Gym Beast Mode",
             description = "Потужний біт, максимальна концентрація та мотивація",
-            coverUrl = "https://images.unsplash.com/photo-1517838277536-f5f99be501cd?w=600&q=80",
+            coverUrl = "https://images.unsplash.com/photo-1517838277536-f5f99be501cd?w=1200&q=90",
             gradientColors = listOf(0xFFC2185B, 0xFFE91E63),
             searchQuery = "workout gym motivation bass boosted"
         ),
@@ -118,7 +118,7 @@ object CuratedMusicRepository {
             id = "curated_acoustic_relax",
             title = "Акустичний Затишок",
             description = "Тепле живе звучання гітари та спокійні мелодії",
-            coverUrl = "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=600&q=80",
+            coverUrl = "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=1200&q=90",
             gradientColors = listOf(0xFF4E342E, 0xFFBCAAA4),
             searchQuery = "acoustic guitar warm relax chill"
         ),
@@ -126,7 +126,7 @@ object CuratedMusicRepository {
             id = "curated_retro_synth",
             title = "Retro Synthwave 80s",
             description = "Неонова естетика, аналогові синтезатори та нічні дороги",
-            coverUrl = "https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=600&q=80",
+            coverUrl = "https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=1200&q=90",
             gradientColors = listOf(0xFF00838F, 0xFF80DEEA),
             searchQuery = "synthwave retrowave 80s electronic"
         )

@@ -45,6 +45,16 @@ class ExternalPlaylistServiceTest {
         val bareId = ExternalPlaylistService.parsePlaylistUrlOrId("  PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI ")
         assertEquals(ExternalPlaylistSource.YOUTUBE.id, bareId?.source)
         assertEquals("PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", bareId?.id)
+
+        val ytMusicBrowse = ExternalPlaylistService.parsePlaylistUrlOrId(
+            "https://music.youtube.com/browse/VLPLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI"
+        )
+        assertEquals(ExternalPlaylistSource.YOUTUBE.id, ytMusicBrowse?.source)
+        assertEquals("PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", ytMusicBrowse?.id)
+        assertEquals(
+            "https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI",
+            ytMusicBrowse?.canonicalUrl
+        )
     }
 
     @Test

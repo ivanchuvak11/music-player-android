@@ -13,51 +13,51 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 object GlassTheme {
-    // Deep fluid palette
-    val BackgroundDark = Color(0xFF0B0E17)
-    val BackgroundDarkEnd = Color(0xFF141929)
-    val AmbientGlow1 = Color(0x356C5CE7)
-    val AmbientGlow2 = Color(0x3000CEC9)
-    val AmbientGlow3 = Color(0x28FD79A8)
+    // Cohesive Studio Velvet Obsidian palette (aligned with DarkRefTheme)
+    val BackgroundDark = Color(0xFF111216)
+    val BackgroundDarkEnd = Color(0xFF171920)
+    val AmbientGlow1 = Color(0x26E5955D)
+    val AmbientGlow2 = Color(0x186AA6A0)
+    val AmbientGlow3 = Color(0x168A5A3B)
 
-    // Glass surfaces
-    val GlassSurface = Color(0x2EFFFFFF)
-    val GlassSurfaceDark = Color(0x40161B2C)
-    val GlassSurfaceCard = Color(0x331D243B)
-    val GlassSurfaceLight = Color(0x45FFFFFF)
+    // Tonal surfaces
+    val GlassSurface = Color(0x1FF3EFE6)
+    val GlassSurfaceDark = Color(0xD91C1F26)
+    val GlassSurfaceCard = Color(0xCC232730)
+    val GlassSurfaceLight = Color(0x2BF3EFE6)
 
-    // Neon & Accent Colors
-    val PrimaryAccent = Color(0xFF7C5CFF)
-    val SecondaryAccent = Color(0xFF00D2D3)
-    val PinkAccent = Color(0xFFFF5E7E)
-    val TextPrimary = Color(0xFFF1F2F6)
-    val TextSecondary = Color(0xFFA4B0BE)
+    // Restrained Accents
+    val PrimaryAccent = Color(0xFFE5955D)
+    val SecondaryAccent = Color(0xFF6AA6A0)
+    val PinkAccent = Color(0xFFE06C75)
+    val TextPrimary = Color(0xFFF3EFE6)
+    val TextSecondary = Color(0xFFA09E97)
 
     // Gradients
     val AccentGradient = Brush.horizontalGradient(
-        listOf(PrimaryAccent, SecondaryAccent)
+        listOf(PrimaryAccent, Color(0xFFF0B384))
     )
 
     val GlassBorderGradient = Brush.linearGradient(
         listOf(
-            Color.White.copy(alpha = 0.38f),
-            Color.White.copy(alpha = 0.12f),
-            Color.White.copy(alpha = 0.04f)
+            Color(0x2CF3EFE6),
+            Color(0x14F3EFE6),
+            Color(0x06F3EFE6)
         )
     )
 
     val GlassCardBorder = Brush.verticalGradient(
         listOf(
-            Color.White.copy(alpha = 0.28f),
-            Color.White.copy(alpha = 0.06f)
+            Color(0x22F3EFE6),
+            Color(0x08F3EFE6)
         )
     )
 
     val VinylGradient = Brush.radialGradient(
         listOf(
-            Color(0xFF2D3436),
-            Color(0xFF1E272E),
-            Color(0xFF0F141C)
+            Color(0xFF282B34),
+            Color(0xFF1B1E25),
+            Color(0xFF111216)
         )
     )
 }

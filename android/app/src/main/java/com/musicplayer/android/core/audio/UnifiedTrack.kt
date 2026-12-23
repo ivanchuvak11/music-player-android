@@ -31,6 +31,10 @@ data class UnifiedTrack(
      */
     fun toAudioTrack(backendBaseUrl: String = ServerConfig.DEFAULT_BASE_URL): AudioTrack {
         val resolvedStreamUrl = resolveStreamUrl(backendBaseUrl)
+        val isLocalTrack = source == TrackSource.LOCAL ||
+            resolvedStreamUrl.startsWith("/") ||
+            resolvedStreamUrl.startsWith("file://") ||
+            resolvedStreamUrl.startsWith("content://")
         return AudioTrack(
             id = id,
             title = title,
@@ -38,7 +42,7 @@ data class UnifiedTrack(
             audioUrl = resolvedStreamUrl,
             artworkUrl = artworkUrl,
             durationMs = durationMs,
-            isLocal = source == TrackSource.LOCAL,
+            isLocal = isLocalTrack,
             isLiveStream = false
         )
     }
@@ -51,7 +55,15 @@ data class UnifiedTrack(
      * - local:      streamUrl (file path / content URI)
      */
     fun resolveStreamUrl(backendBaseUrl: String = ServerConfig.DEFAULT_BASE_URL): String {
-        if (!streamUrl.isNullOrBlank() && source == TrackSource.LOCAL) return streamUrl
+        if (!streamUrl.isNullOrBlank() && (
+                source == TrackSource.LOCAL ||
+                streamUrl.startsWith("/") ||
+                streamUrl.startsWith("file://") ||
+                streamUrl.startsWith("content://")
+            )
+        ) {
+            return streamUrl
+        }
         val base = backendBaseUrl.trimEnd('/')
         return when (source) {
             TrackSource.SOUNDCLOUD -> "$base/api/soundcloud/tracks/$externalId/stream"

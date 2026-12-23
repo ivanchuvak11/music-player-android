@@ -16,6 +16,8 @@ import coil.fetch.Fetcher
 import coil.request.Options
 import coil.size.Dimension
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
@@ -48,9 +50,10 @@ class AudioArtworkFetcher(
         }
 
         var bitmap: Bitmap? = null
-        val reqWidth = (options.size.width as? Dimension.Pixels)?.px ?: 512
-        val reqHeight = (options.size.height as? Dimension.Pixels)?.px ?: 512
-        val reqSize = maxOf(reqWidth, reqHeight).coerceIn(256, 1024)
+        var wasSampled = false
+        val reqWidth = (options.size.width as? Dimension.Pixels)?.px ?: 256
+        val reqHeight = (options.size.height as? Dimension.Pixels)?.px ?: 256
+        val reqSize = maxOf(reqWidth, reqHeight).coerceIn(144, 960)
 
         // 2. Hardware-accelerated thumbnail on Android 10+ (API 29+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && data.scheme == "content") {
@@ -58,6 +61,7 @@ class AudioArtworkFetcher(
                 // If it's a MediaStore media uri, loadThumbnail extracts/retrieves cached thumbnail
                 if (!uriKey.contains("albumart")) {
                     bitmap = context.contentResolver.loadThumbnail(data, Size(reqSize, reqSize), null)
+                    wasSampled = reqSize < 960
                 }
             } catch (_: Exception) {
                 bitmap = null
@@ -69,32 +73,38 @@ class AudioArtworkFetcher(
             try {
                 val rawBytes = context.contentResolver.openInputStream(data)?.use { it.readBytes() }
                 if (rawBytes != null) {
-                    bitmap = decodeSampledBitmap(rawBytes, reqSize)
+                    val (decoded, sampled) = decodeSampledBitmap(rawBytes, reqSize)
+                    bitmap = decoded
+                    wasSampled = sampled
                 }
             } catch (_: Exception) {
                 bitmap = null
             }
         }
 
-        // 3. Fallback: MediaMetadataRetriever for embedded picture in audio file ID3 tag
+        // 3. Fallback: MediaMetadataRetriever guarded by a semaphore to avoid disk/decoder thrashing on fast flings
         if (bitmap == null) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                if (data.scheme == "content") {
-                    retriever.setDataSource(context, data)
-                } else if (data.scheme == "file" || data.path != null) {
-                    retriever.setDataSource(data.path)
-                }
-                val rawPicture = retriever.embeddedPicture
-                if (rawPicture != null) {
-                    bitmap = decodeSampledBitmap(rawPicture, reqSize)
-                }
-            } catch (_: Exception) {
-                bitmap = null
-            } finally {
+            retrieverSemaphore.withPermit {
+                val retriever = MediaMetadataRetriever()
                 try {
-                    retriever.release()
-                } catch (_: Throwable) {
+                    if (data.scheme == "content") {
+                        retriever.setDataSource(context, data)
+                    } else if (data.scheme == "file" || data.path != null) {
+                        retriever.setDataSource(data.path)
+                    }
+                    val rawPicture = retriever.embeddedPicture
+                    if (rawPicture != null) {
+                        val (decoded, sampled) = decodeSampledBitmap(rawPicture, reqSize)
+                        bitmap = decoded
+                        wasSampled = sampled
+                    }
+                } catch (_: Exception) {
+                    bitmap = null
+                } finally {
+                    try {
+                        retriever.release()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
@@ -103,11 +113,14 @@ class AudioArtworkFetcher(
         if (bitmap != null) {
             DrawableResult(
                 drawable = BitmapDrawable(context.resources, bitmap),
-                isSampled = false,
+                isSampled = wasSampled,
                 dataSource = DataSource.DISK
             )
         } else {
             // Mark missing to avoid repeated storage reads during fast flings
+            if (missingArtworkCache.size >= MAX_MISSING_CACHE_SIZE) {
+                missingArtworkCache.clear()
+            }
             missingArtworkCache.add(uriKey)
             DrawableResult(
                 drawable = BitmapDrawable(context.resources, transparentBitmap),
@@ -117,7 +130,7 @@ class AudioArtworkFetcher(
         }
     }
 
-    private fun decodeSampledBitmap(rawBytes: ByteArray, reqSize: Int): Bitmap? {
+    private fun decodeSampledBitmap(rawBytes: ByteArray, reqSize: Int): Pair<Bitmap?, Boolean> {
         val boundsOptions = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
@@ -134,9 +147,9 @@ class AudioArtworkFetcher(
 
         val decodeOptions = BitmapFactory.Options().apply {
             inSampleSize = inSample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredConfig = if (reqSize <= 256) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         }
-        return BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions)
+        return BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions) to (inSample > 1)
     }
 
     class Factory(private val context: Context) : Fetcher.Factory<Uri> {
@@ -172,6 +185,8 @@ class AudioArtworkFetcher(
     }
 
     companion object {
+        private val retrieverSemaphore = Semaphore(2)
+        private const val MAX_MISSING_CACHE_SIZE = 500
         private val missingArtworkCache = ConcurrentHashMap.newKeySet<String>()
 
         private val transparentBitmap: Bitmap by lazy {

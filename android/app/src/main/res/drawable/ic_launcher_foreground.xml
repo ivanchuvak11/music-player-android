@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer warm amber-gold studio ring -->
+    <path
+        android:pathData="M54,26a28,28 0 1,0 0,56a28,28 0 1,0 0,-56z"
+        android:strokeWidth="3.2"
+        android:fillColor="#16181D">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="30"
+                android:startY="28"
+                android:endX="78"
+                android:endY="80"
+                android:type="linear">
+                <item android:color="#F0B384" android:offset="0.0" />
+                <item android:color="#E5955D" android:offset="0.55" />
+                <item android:color="#B86434" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle inner vinyl groove -->
+    <path
+        android:pathData="M54,32.5a21.5,21.5 0 1,0 0,43a21.5,21.5 0 1,0 0,-43z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#28F3EFE6"
+        android:fillColor="#00000000" />
+
+    <!-- Top-left specular arc -->
+    <path
+        android:pathData="M34.5,43 A22,22 0 0,1 54,32"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeColor="#66F0B384"
+        android:fillColor="#00000000" />
+
+    <!-- Crisp warm-ivory Play emblem -->
+    <path
+        android:fillColor="#F3EFE6"
+        android:pathData="M47.5,42.5 C47.5,40.9 49.3,39.9 50.7,40.8 L67.2,51.3 C68.5,52.1 68.5,53.9 67.2,54.7 L50.7,65.2 C49.3,66.1 47.5,65.1 47.5,63.5 Z" />
+
+    <!-- Small amber accent bar -->
+    <path
+        android:fillColor="#E5955D"
+        android:pathData="M42.5,46.5 L42.5,46.5 C43.3,46.5 44,47.2 44,48 L44,58 C44,58.8 43.3,59.5 42.5,59.5 C41.7,59.5 41,58.8 41,58 L41,48 C41,47.2 41.7,46.5 42.5,46.5 Z" />
+</vector>

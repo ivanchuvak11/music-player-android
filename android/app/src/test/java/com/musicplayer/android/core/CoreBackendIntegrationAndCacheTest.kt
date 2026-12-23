@@ -445,4 +445,198 @@ class CoreBackendIntegrationAndCacheTest {
             serverSocket.close()
         }
     }
+
+    @Test
+    fun authInterceptorAndRefreshAuthenticatorNeverLeakTokensToThirdPartyHosts() {
+        val rejectedCalled = AtomicBoolean(false)
+        val refreshCalled = AtomicBoolean(false)
+        val receivedAuthOnExternal = mutableListOf<String?>()
+
+        val externalServer = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val startedLatch = CountDownLatch(1)
+        val serverThread = Thread {
+            startedLatch.countDown()
+            try {
+                while (!externalServer.isClosed) {
+                    val socket = externalServer.accept()
+                    socket.use { s ->
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                        val requestLine = reader.readLine() ?: return@use
+                        var authHeader: String? = null
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Authorization:", ignoreCase = true)) {
+                                authHeader = line.substringAfter(':').trim()
+                            }
+                        }
+                        if (requestLine.contains("/api/auth/refresh")) {
+                            refreshCalled.set(true)
+                        } else {
+                            receivedAuthOnExternal.add(authHeader)
+                        }
+                        val body = """{"error":"unauthorized"}"""
+                        val bytes = body.toByteArray(Charsets.UTF_8)
+                        val response = ("HTTP/1.1 401 Unauthorized\r\n" +
+                            "Content-Type: application/json\r\n" +
+                            "Content-Length: ${bytes.size}\r\n" +
+                            "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8) + bytes
+                        s.getOutputStream().write(response)
+                        s.getOutputStream().flush()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+        assertTrue(startedLatch.await(2, TimeUnit.SECONDS))
+
+        try {
+            val externalUrl = "http://127.0.0.1:${externalServer.localPort}/track.mp3"
+            val backendUrl = "http://89.168.123.71:5116/"
+
+            val interceptor = com.musicplayer.android.core.network.AuthInterceptor(
+                baseUrlProvider = { backendUrl }
+            ).apply {
+                authToken = "secret-backend-jwt"
+            }
+
+            val store = object : AuthTokenStore {
+                override fun getAccessToken(): String? = "secret-backend-jwt"
+                override fun getRefreshToken(): String? = "secret-refresh-token"
+                override fun saveTokens(accessToken: String, refreshToken: String?) {}
+                override fun onRefreshRejected() {
+                    rejectedCalled.set(true)
+                }
+            }
+
+            val client = OkHttpClient.Builder()
+                .addInterceptor(interceptor)
+                .authenticator(
+                    TokenRefreshAuthenticator(
+                        tokenStore = store,
+                        baseUrlProvider = { backendUrl },
+                        json = json
+                    )
+                )
+                .build()
+
+            client.newCall(Request.Builder().url(externalUrl).get().build()).execute().use { resp ->
+                assertEquals(401, resp.code)
+            }
+            assertEquals(1, receivedAuthOnExternal.size)
+            assertNull("JWT must never be sent to third-party hosts", receivedAuthOnExternal.first())
+            assertFalse("Refresh must never be called on third-party 401", refreshCalled.get())
+            assertFalse("Third-party 401 must never log out user", rejectedCalled.get())
+        } finally {
+            externalServer.close()
+        }
+    }
+
+    @Test
+    fun tokenRefreshAuthenticatorIgnoresRedirectsInRetryCount() {
+        val refreshCalls = AtomicInteger(0)
+        val rejectedCalled = AtomicBoolean(false)
+        var currentAccessToken = "expired-jwt"
+        var currentRefreshToken: String? = "refresh-v1"
+
+        val serverSocket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val startedLatch = CountDownLatch(1)
+        val serverThread = Thread {
+            startedLatch.countDown()
+            try {
+                while (!serverSocket.isClosed) {
+                    val socket = serverSocket.accept()
+                    socket.use { s ->
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                        val requestLine = reader.readLine() ?: return@use
+                        var authHeader: String? = null
+                        var contentLength = 0
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Authorization:", ignoreCase = true)) {
+                                authHeader = line.substringAfter(':').trim()
+                            } else if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        if (contentLength > 0) {
+                            val buf = CharArray(contentLength)
+                            reader.read(buf, 0, contentLength)
+                        }
+                        val (statusLine, extraHeader, body) = when {
+                            requestLine.startsWith("GET /old-path ") ->
+                                Triple("302 Found", "Location: /api/playlists\r\n", "")
+                            requestLine.startsWith("POST /api/auth/refresh") -> {
+                                refreshCalls.incrementAndGet()
+                                Triple("200 OK", "", """{"accessToken":"fresh-jwt","refreshToken":"refresh-v2"}""")
+                            }
+                            requestLine.startsWith("GET /api/playlists") && authHeader == "Bearer fresh-jwt" ->
+                                Triple("200 OK", "", "[]")
+                            else ->
+                                Triple("401 Unauthorized", "", """{"message":"expired"}""")
+                        }
+                        val bytes = body.toByteArray(Charsets.UTF_8)
+                        val response = ("HTTP/1.1 $statusLine\r\n" +
+                            extraHeader +
+                            "Content-Type: application/json\r\n" +
+                            "Content-Length: ${bytes.size}\r\n" +
+                            "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8) + bytes
+                        s.getOutputStream().write(response)
+                        s.getOutputStream().flush()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+        assertTrue(startedLatch.await(2, TimeUnit.SECONDS))
+
+        try {
+            val baseUrl = "http://127.0.0.1:${serverSocket.localPort}/"
+            val store = object : AuthTokenStore {
+                override fun getAccessToken(): String? = currentAccessToken
+                override fun getRefreshToken(): String? = currentRefreshToken
+                override fun saveTokens(accessToken: String, refreshToken: String?) {
+                    currentAccessToken = accessToken
+                    currentRefreshToken = refreshToken
+                }
+                override fun onRefreshRejected() {
+                    rejectedCalled.set(true)
+                }
+            }
+            val client = OkHttpClient.Builder()
+                .addInterceptor(com.musicplayer.android.core.network.AuthInterceptor { baseUrl }.apply {
+                    authToken = currentAccessToken
+                })
+                .authenticator(TokenRefreshAuthenticator(store, { baseUrl }, json))
+                .build()
+
+            client.newCall(Request.Builder().url("${baseUrl}old-path").get().build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertEquals("[]", resp.body?.string())
+            }
+            assertEquals(1, refreshCalls.get())
+            assertFalse(rejectedCalled.get())
+        } finally {
+            serverSocket.close()
+        }
+    }
+
+    @Test
+    fun trackSourceResolverPreservesUnderscoresInExplicitSourceIds() {
+        val mid = TrackSourceResolver.resolveFromId("dQw_w9WgXcQ", explicitSource = "youtube")
+        assertNotNull(mid)
+        assertEquals("youtube" to "dQw_w9WgXcQ", mid)
+
+        val trailing = TrackSourceResolver.resolveFromId("abcdefghij_", explicitSource = "youtube")
+        assertNotNull(trailing)
+        assertEquals("youtube" to "abcdefghij_", trailing)
+
+        val prefixed = TrackSourceResolver.resolveFromId("youtube_dQw_w9WgXcQ")
+        assertEquals("youtube" to "dQw_w9WgXcQ", prefixed)
+    }
 }

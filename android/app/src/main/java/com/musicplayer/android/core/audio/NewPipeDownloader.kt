@@ -49,7 +49,7 @@ class NewPipeDownloader(
         }
 
         // Ensure modern browser user-agent if missing
-        if (headers?.keys?.none { it.equals("User-Agent", ignoreCase = true) } == true) {
+        if (headers == null || headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
             reqBuilder.header(
                 "User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -57,7 +57,9 @@ class NewPipeDownloader(
         }
 
         val body = if (dataToSend != null) {
-            val contentType = headers?.get("Content-Type")?.firstOrNull()?.toMediaTypeOrNull()
+            val contentType = headers?.entries
+                ?.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+                ?.value?.firstOrNull()?.toMediaTypeOrNull()
             dataToSend.toRequestBody(contentType)
         } else if (httpMethod.equals("POST", ignoreCase = true) || httpMethod.equals("PUT", ignoreCase = true)) {
             ByteArray(0).toRequestBody(null)
@@ -68,17 +70,18 @@ class NewPipeDownloader(
         reqBuilder.method(httpMethod, body)
 
         val okCall = client.newCall(reqBuilder.build())
-        val okResponse = okCall.execute()
-        val responseBodyString = okResponse.body?.string().orEmpty()
-        val responseHeaders = okResponse.headers.toMultimap()
+        return okCall.execute().use { okResponse ->
+            val responseBodyString = okResponse.body?.string().orEmpty()
+            val responseHeaders = okResponse.headers.toMultimap()
 
-        return Response(
-            okResponse.code,
-            okResponse.message,
-            responseHeaders,
-            responseBodyString,
-            okResponse.request.url.toString()
-        )
+            Response(
+                okResponse.code,
+                okResponse.message,
+                responseHeaders,
+                responseBodyString,
+                okResponse.request.url.toString()
+            )
+        }
     }
 }
 

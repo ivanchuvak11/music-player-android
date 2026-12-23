@@ -35,4 +35,8 @@ interface CachedTrackDao {
     /** Synchronous snapshot for offline fallback — returns list once, not a reactive stream */
     @Query("SELECT * FROM cached_tracks ORDER BY cachedAtTimestamp DESC LIMIT 200")
     suspend fun getAllCachedTracksSync(): List<CachedTrackEntity>
+
+    /** Returns all rows with a localFilePath (never truncated by metadata-only search rows). */
+    @Query("SELECT * FROM cached_tracks WHERE localFilePath IS NOT NULL ORDER BY cachedAtTimestamp DESC")
+    suspend fun getDownloadedTracksSync(): List<CachedTrackEntity>
 }

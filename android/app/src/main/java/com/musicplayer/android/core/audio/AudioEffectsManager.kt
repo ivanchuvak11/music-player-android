@@ -72,7 +72,7 @@ data class AudioEffectsState(
 
 /**
  * Singleton managing hardware Equalizer, BassBoost, and LoudnessEnhancer
- * attached to the ExoPlayer audio session. Requires headphones/headset to enable.
+ * attached to the ExoPlayer audio session across both headphones and device speakers.
  *
  * Fix #11: release() now properly unregisters AudioDeviceCallback and BroadcastReceiver
  * to prevent memory leaks when the audio session is recycled.
@@ -213,7 +213,7 @@ object AudioEffectsManager {
     @Synchronized
     fun init(audioSessionId: Int) {
         if (audioSessionId == 0 || audioSessionId == currentSessionId) return
-        release()
+        releaseEffectsOnly()
 
         try {
             val canEnable = _effectsState.value.isEnabled
@@ -231,11 +231,12 @@ object AudioEffectsManager {
             val bandsMap = mutableMapOf<Short, Short>()
             for (i in 0 until numBands) {
                 val band = i.toShort()
-                val targetLevel = if (canEnable) (currentLevels[band] ?: 0.toShort()) else 0.toShort()
+                val clampedSaved = (currentLevels[band] ?: 0.toShort()).coerceIn(minL, maxL)
+                val targetLevel = if (canEnable) clampedSaved else 0.toShort()
                 try {
                     eq.setBandLevel(band, targetLevel)
                 } catch (e: Throwable) { }
-                bandsMap[band] = currentLevels[band] ?: 0.toShort()
+                bandsMap[band] = clampedSaved
             }
 
             val bb = BassBoost(0, audioSessionId).apply {
@@ -269,7 +270,7 @@ object AudioEffectsManager {
         } catch (e: Throwable) {
             e.printStackTrace()
             // Clean up partially initialized effects and reset currentSessionId to 0 for clean retry
-            release()
+            releaseEffectsOnly()
         }
     }
 
@@ -298,7 +299,11 @@ object AudioEffectsManager {
                         it.setStrength(_effectsState.value.bassBoostStrength)
                     }
                 }
-                loudnessEnhancer?.enabled = _effectsState.value.loudnessEnhancerGainMb > 0
+                loudnessEnhancer?.let {
+                    val gain = _effectsState.value.loudnessEnhancerGainMb
+                    if (gain > 0) it.setTargetGain(gain)
+                    it.enabled = gain > 0
+                }
             } catch (e: Throwable) {
                 e.printStackTrace()
             }
@@ -423,7 +428,10 @@ object AudioEffectsManager {
             e.printStackTrace()
         }
         _effectsState.value = _effectsState.value.copy(loudnessEnhancerGainMb = clampedGain)
-        if (context != null) persistState(context)
+        if (context != null) {
+            PlaybackSettingsStore.syncVolumeNormalizationFlag(context, clampedGain > 0)
+            persistState(context)
+        }
     }
 
     @Synchronized
@@ -454,6 +462,7 @@ object AudioEffectsManager {
      * Fix #12: After restoring UI state from SharedPrefs, re-apply hardware DSP so the
      * equalizer hardware matches the UI state ("on" in UI = actually on in DSP).
      */
+    @Synchronized
     fun restorePersistedState(context: Context) {
         try {
             val appContext = context.applicationContext
@@ -482,6 +491,7 @@ object AudioEffectsManager {
                 if (bass > 0) setBassBoost(bass, appContext)
                 if (loudnessGain > 0) setLoudnessEnhancerGain(loudnessGain, appContext)
             }
+            PlaybackSettingsStore.syncVolumeNormalizationFlag(appContext, loudnessGain > 0)
         } catch (e: Throwable) {
             e.printStackTrace()
         }
@@ -504,6 +514,20 @@ object AudioEffectsManager {
             } catch (e: Throwable) {
                 e.printStackTrace()
             }
+        }
+    }
+
+    private fun releaseEffectsOnly() {
+        try {
+            try { equalizer?.release() } catch (e: Throwable) { e.printStackTrace() }
+            try { bassBoost?.release() } catch (e: Throwable) { e.printStackTrace() }
+            try { loudnessEnhancer?.release() } catch (e: Throwable) { e.printStackTrace() }
+        } finally {
+            equalizer = null
+            bassBoost = null
+            loudnessEnhancer = null
+            // Fix #20: always reset so next init() is not ignored
+            currentSessionId = 0
         }
     }
 
@@ -532,18 +556,6 @@ object AudioEffectsManager {
             e.printStackTrace()
         }
 
-        try {
-            equalizer?.release()
-            bassBoost?.release()
-            loudnessEnhancer?.release()
-        } catch (e: Throwable) {
-            e.printStackTrace()
-        } finally {
-            equalizer = null
-            bassBoost = null
-            loudnessEnhancer = null
-            // Fix #20: always reset so next init() is not ignored
-            currentSessionId = 0
-        }
+        releaseEffectsOnly()
     }
 }

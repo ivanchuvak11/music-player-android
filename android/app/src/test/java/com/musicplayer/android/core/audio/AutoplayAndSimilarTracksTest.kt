@@ -128,6 +128,48 @@ class AutoplayAndSimilarTracksTest {
         assertEquals("http://152.70.19.219/api/jamendo/tracks/554433/stream", resolvedJam)
     }
 
+    @Test
+    fun filterAutoplayCandidates_deduplicatesBySignatureAcrossDifferentIds() {
+        val seed = AudioTrack(
+            id = "local_12",
+            title = "Подих вітру (Lyric Video)",
+            artist = "Alena Omargalieva",
+            audioUrl = "content://media/external/audio/media/12",
+            isLocal = true
+        )
+        val historyTrack = AudioTrack(
+            id = "local_99",
+            title = "Stefania",
+            artist = "Kalush Orchestra",
+            audioUrl = "content://media/external/audio/media/99",
+            isLocal = true
+        )
+        val excludedSigs = setOf(
+            AutoplayService.buildTrackSignature(seed.artist, seed.title),
+            AutoplayService.buildTrackSignature(historyTrack.artist, historyTrack.title)
+        )
+        val candidates = listOf(
+            // Same song as local seed, different YouTube ID -> must be filtered out
+            AudioTrack(id = "youtube_pod1", title = "Подих вітру (Official Video)", artist = "Alena Omargalieva - Topic", audioUrl = "https://youtu.be/pod1"),
+            // Same song as history track, different YouTube ID -> must be filtered out
+            AudioTrack(id = "youtube_ste1", title = "Stefania (Lyrics)", artist = "Kalush Orchestra", audioUrl = "https://youtu.be/ste1"),
+            // Distinct fresh song -> must remain
+            AudioTrack(id = "youtube_new1", title = "Твоя", artist = "Alena Omargalieva", audioUrl = "https://youtu.be/new1"),
+            // Duplicate of fresh song -> must be filtered out
+            AudioTrack(id = "soundcloud_new1", title = "Твоя (Official Audio)", artist = "Alena Omargalieva", audioUrl = "soundcloud://url/new1")
+        )
+
+        val filtered = AutoplayService.filterAutoplayCandidates(
+            candidates = candidates,
+            seedTrack = seed,
+            existingIds = setOf(seed.id, historyTrack.id),
+            excludedSignatures = excludedSigs
+        )
+
+        assertEquals(1, filtered.size)
+        assertEquals("youtube_new1", filtered.first().id)
+    }
+
     private fun track(id: String, title: String, artist: String) = YouTubeTrackDto(
         externalId = id,
         title = title,

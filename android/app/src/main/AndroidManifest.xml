@@ -10,11 +10,15 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- M11 FIX: Bluetooth headset controls on Android 12+ -->
+    <!-- M11 FIX: Bluetooth headset controls on Android 8-14 -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!-- Storage / Local Audio playback & Downloads -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -53,6 +57,62 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- FileProvider for in-app GitHub Release APK updates -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- 2x1 Mini Home Screen Music Widget -->
+        <receiver
+            android:name=".ui.widget.MusicWidgetCompactProvider"
+            android:exported="true"
+            android:label="Плеєр · Міні (2×1)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/music_widget_compact_info" />
+        </receiver>
+
+        <!-- 4x1 Bar Home Screen Music Widget -->
+        <receiver
+            android:name=".ui.widget.MusicWidgetProvider"
+            android:exported="true"
+            android:label="Плеєр · Смужка (4×1)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.musicplayer.android.widget.PLAY_PAUSE" />
+                <action android:name="com.musicplayer.android.widget.NEXT" />
+                <action android:name="com.musicplayer.android.widget.PREV" />
+                <action android:name="com.musicplayer.android.widget.TOGGLE_LIKE" />
+                <action android:name="com.musicplayer.android.widget.TOGGLE_SHUFFLE" />
+                <action android:name="com.musicplayer.android.widget.TOGGLE_REPEAT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/music_widget_info" />
+        </receiver>
+
+        <!-- 4x2 Card Home Screen Music Widget -->
+        <receiver
+            android:name=".ui.widget.MusicWidgetCardProvider"
+            android:exported="true"
+            android:label="Плеєр · Картка (4×2)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/music_widget_card_info" />
+        </receiver>
 
     </application>
 

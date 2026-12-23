@@ -6,7 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.musicplayer.android.core.audio.AudioTrack
 import com.musicplayer.android.core.viewmodel.MainPlayerViewModel
 import com.musicplayer.android.ui.components.TrackArtwork
@@ -42,15 +43,18 @@ fun SimilarTracksDialog(
     val similarTracks by viewModel.similarTracks.collectAsState()
     val isLoading by viewModel.isLoadingSimilarTracks.collectAsState()
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxWidth(0.92f)
                 .fillMaxHeight(0.85f)
                 .clip(RoundedCornerShape(24.dp))
                 .background(DarkRefTheme.SurfaceCard)
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
-                .padding(20.dp)
+                .border(1.dp, DarkRefTheme.HairlineBorder, RoundedCornerShape(24.dp))
+                .padding(16.dp)
         ) {
             // Header
             Row(
@@ -110,7 +114,7 @@ fun SimilarTracksDialog(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = DarkRefTheme.SurfaceCardElevated,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -129,7 +133,7 @@ fun SimilarTracksDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = seedTrack.title,
-                            color = Color.White,
+                            color = DarkRefTheme.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.5.sp,
                             maxLines = 1,
@@ -154,13 +158,18 @@ fun SimilarTracksDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
+                    enabled = !isLoading,
                     onClick = {
-                        viewModel.playSimilarTracks(seedTrack)
+                        if (similarTracks.isNotEmpty()) {
+                            viewModel.playQueue(listOf(seedTrack) + similarTracks, 0)
+                        } else {
+                            viewModel.playSimilarTracks(seedTrack)
+                        }
                         onDismiss()
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = DarkRefTheme.AccentMint,
-                        contentColor = DarkRefTheme.BackgroundDark
+                        contentColor = DarkRefTheme.OnAccent
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
@@ -187,9 +196,9 @@ fun SimilarTracksDialog(
                         },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = Color.White
+                            contentColor = DarkRefTheme.TextPrimary
                         ),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                        border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder),
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(vertical = 10.dp, horizontal = 12.dp)
                     ) {
@@ -258,7 +267,7 @@ fun SimilarTracksDialog(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(similarTracks, key = { it.id }) { track ->
+                    itemsIndexed(similarTracks, key = { idx, t -> "${idx}_${t.id}" }) { _, track ->
                         Surface(
                             onClick = {
                                 viewModel.playTrack(track)
@@ -266,7 +275,7 @@ fun SimilarTracksDialog(
                             },
                             shape = RoundedCornerShape(12.dp),
                             color = DarkRefTheme.SurfaceCardElevated.copy(alpha = 0.7f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
+                            border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -285,7 +294,7 @@ fun SimilarTracksDialog(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = track.title,
-                                        color = Color.White,
+                                        color = DarkRefTheme.TextPrimary,
                                         fontWeight = FontWeight.Medium,
                                         fontSize = 13.sp,
                                         maxLines = 1,

@@ -445,4 +445,37 @@ class UnifiedTrackTest {
         assertEquals("Song B", sorted[0].title)
         assertEquals("Song A", sorted[1].title)
     }
+
+    @Test
+    fun `offline downloaded SoundCloud and YouTube tracks preserve local path and set isLocal`() {
+        val scOffline = UnifiedTrack(
+            source = TrackSource.SOUNDCLOUD,
+            externalId = "sc1",
+            title = "Offline SC",
+            artist = "Artist",
+            streamUrl = "/data/user/0/app/files/offline_tracks/sc1.mp3"
+        )
+        assertEquals("/data/user/0/app/files/offline_tracks/sc1.mp3", scOffline.resolveStreamUrl("http://10.0.2.2:5116/"))
+        assertTrue(scOffline.toAudioTrack("http://10.0.2.2:5116/").isLocal)
+
+        val ytOffline = UnifiedTrack(
+            source = TrackSource.YOUTUBE,
+            externalId = "yt1",
+            title = "Offline YT",
+            artist = "Artist",
+            streamUrl = "file:///data/user/0/app/files/offline_tracks/yt1.mp3"
+        )
+        assertEquals("file:///data/user/0/app/files/offline_tracks/yt1.mp3", ytOffline.resolveStreamUrl("http://10.0.2.2:5116/"))
+        assertTrue(ytOffline.toAudioTrack("http://10.0.2.2:5116/").isLocal)
+
+        val scOnline = UnifiedTrack(
+            source = TrackSource.SOUNDCLOUD,
+            externalId = "sc1",
+            title = "Online SC",
+            artist = "Artist",
+            streamUrl = "https://direct.soundcloud.com/stream"
+        )
+        assertEquals("http://10.0.2.2:5116/api/soundcloud/tracks/sc1/stream", scOnline.resolveStreamUrl("http://10.0.2.2:5116/"))
+        assertFalse(scOnline.toAudioTrack("http://10.0.2.2:5116/").isLocal)
+    }
 }

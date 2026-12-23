@@ -60,14 +60,17 @@ object ExternalPlaylistService {
     private const val TAG = "ExternalPlaylistService"
     private const val CACHE_TTL_MS = 15L * 60L * 1000L
     private const val STREAM_CACHE_TTL_MS = 25L * 60L * 1000L
-    private const val MAX_SEARCH_CACHE = 30
-    private const val MAX_DETAIL_CACHE = 25
+    private const val MAX_SEARCH_CACHE = 40
+    private const val MAX_DETAIL_CACHE = 30
     private const val MAX_STREAM_CACHE = 80
+    const val DEFAULT_SEARCH_LIMIT = 36
+    const val DEFAULT_MAX_PLAYLIST_TRACKS = 300
 
     private const val SC_URI_PREFIX = "soundcloud://url/"
 
     private val BARE_YT_PLAYLIST_ID_REGEX = Regex("^(PL|OLAK5uy_|RD|UU|FL)[A-Za-z0-9_-]{10,}$")
     private val YT_LIST_PARAM_REGEX = Regex("[?&]list=([A-Za-z0-9_-]{10,})")
+    private val YT_MUSIC_BROWSE_LIST_REGEX = Regex("/browse/VL((?:PL|OLAK5uy_|RD|UU|FL)[A-Za-z0-9_-]{10,})")
     private val NON_ID_CHARS_REGEX = Regex("[^A-Za-z0-9._-]+")
 
     private data class TimedEntry<T>(val value: T, val timestampMs: Long = System.currentTimeMillis())
@@ -131,15 +134,18 @@ object ExternalPlaylistService {
             return null
         }
 
-        // 3. YouTube / YouTube Music / youtu.be URL with `list=` parameter
+        // 3. YouTube / YouTube Music / youtu.be URL with `list=` or `/browse/VL...` parameter
         if (lower.contains("youtube.com") || lower.contains("youtu.be")) {
-            val listMatch = YT_LIST_PARAM_REGEX.find(trimmed) ?: return null
-            val listId = listMatch.groupValues.getOrNull(1)?.takeIf { it.length >= 10 } ?: return null
-            return ParsedPlaylistRef(
-                source = ExternalPlaylistSource.YOUTUBE.id,
-                id = listId,
-                canonicalUrl = "https://www.youtube.com/playlist?list=$listId"
-            )
+            val listId = YT_LIST_PARAM_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+                ?: YT_MUSIC_BROWSE_LIST_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+            if (listId != null && listId.length >= 10) {
+                return ParsedPlaylistRef(
+                    source = ExternalPlaylistSource.YOUTUBE.id,
+                    id = listId,
+                    canonicalUrl = "https://www.youtube.com/playlist?list=$listId"
+                )
+            }
+            return null
         }
 
         return null
@@ -183,8 +189,8 @@ object ExternalPlaylistService {
 
     suspend fun searchPlaylists(
         query: String,
-        sourceFilter: ExternalPlaylistSource = ExternalPlaylistSource.ALL,
-        limitPerSource: Int = 12
+        sourceFilter: ExternalPlaylistSource = ExternalPlaylistSource.YOUTUBE,
+        limitPerSource: Int = DEFAULT_SEARCH_LIMIT
     ): List<ExternalPlaylistSummary> {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return emptyList()
@@ -209,35 +215,29 @@ object ExternalPlaylistService {
         return withContext(Dispatchers.IO) {
             YouTubeExtractorService.init()
 
-            val primaryResults = coroutineScope {
-                val ytDeferred = if (sourceFilter == ExternalPlaylistSource.ALL || sourceFilter == ExternalPlaylistSource.YOUTUBE) {
-                    async { searchYouTubePlaylistsInternal(cleanQuery, limitPerSource) }
-                } else null
-
-                val scDeferred = if (sourceFilter == ExternalPlaylistSource.ALL || sourceFilter == ExternalPlaylistSource.SOUNDCLOUD) {
-                    async { searchSoundCloudPlaylistsInternal(cleanQuery, limitPerSource) }
-                } else null
-
-                val ytList = ytDeferred?.await().orEmpty()
-                val scList = scDeferred?.await().orEmpty()
-                mergePlaylistSummaries(ytList, scList)
+            val primaryResults = when (sourceFilter) {
+                ExternalPlaylistSource.ALL -> coroutineScope {
+                    val ytDeferred = async { searchYouTubePlaylistsInternal(cleanQuery, limitPerSource) }
+                    val scDeferred = async { searchSoundCloudPlaylistsInternal(cleanQuery, limitPerSource) }
+                    mergePlaylistSummaries(ytDeferred.await(), scDeferred.await())
+                }
+                ExternalPlaylistSource.SOUNDCLOUD -> searchSoundCloudPlaylistsInternal(cleanQuery, limitPerSource)
+                else -> searchYouTubePlaylistsInternal(cleanQuery, limitPerSource)
             }
 
-            val results = if (primaryResults.size < 2) {
+            val results = if (primaryResults.size < 4) {
                 val fallbackQuery = MultilingualSearchHelper.buildOnlineFallbackQueries(cleanQuery).firstOrNull()
                 if (fallbackQuery != null) {
-                    val fallbackResults = coroutineScope {
-                        val ytFb = if (sourceFilter == ExternalPlaylistSource.ALL || sourceFilter == ExternalPlaylistSource.YOUTUBE) {
-                            async { searchYouTubePlaylistsInternal(fallbackQuery, limitPerSource) }
-                        } else null
-
-                        val scFb = if (sourceFilter == ExternalPlaylistSource.ALL || sourceFilter == ExternalPlaylistSource.SOUNDCLOUD) {
-                            async { searchSoundCloudPlaylistsInternal(fallbackQuery, limitPerSource) }
-                        } else null
-
-                        mergePlaylistSummaries(ytFb?.await().orEmpty(), scFb?.await().orEmpty())
+                    val fallbackResults = when (sourceFilter) {
+                        ExternalPlaylistSource.ALL -> coroutineScope {
+                            val ytDeferred = async { searchYouTubePlaylistsInternal(fallbackQuery, limitPerSource) }
+                            val scDeferred = async { searchSoundCloudPlaylistsInternal(fallbackQuery, limitPerSource) }
+                            mergePlaylistSummaries(ytDeferred.await(), scDeferred.await())
+                        }
+                        ExternalPlaylistSource.SOUNDCLOUD -> searchSoundCloudPlaylistsInternal(fallbackQuery, limitPerSource)
+                        else -> searchYouTubePlaylistsInternal(fallbackQuery, limitPerSource)
                     }
-                    (primaryResults + fallbackResults).distinctBy { "${it.source}::${it.url}" }
+                    (primaryResults + fallbackResults).distinctBy { "${it.source}::${it.id.ifBlank { it.url }}" }
                 } else {
                     primaryResults
                 }
@@ -254,13 +254,68 @@ object ExternalPlaylistService {
         }
     }
 
+    /**
+     * Fetches a broad catalog of real YouTube / YouTube Music playlists across popular genres
+     * so the playlist browser is immediately populated with many live YouTube playlists.
+     */
+    suspend fun fetchFeaturedYouTubePlaylists(limit: Int = 32): List<ExternalPlaylistSummary> {
+        val cacheKey = "featured_yt|$limit"
+        val now = System.currentTimeMillis()
+        synchronized(cacheLock) {
+            val cached = searchCache[cacheKey]
+            if (cached != null && now - cached.timestampMs < CACHE_TTL_MS) {
+                return cached.value
+            }
+        }
+
+        val seedQueries = listOf(
+            "українські хіти плейлист",
+            "top hits music playlist",
+            "chill lofi beats playlist",
+            "workout bass phonk playlist"
+        )
+
+        return withContext(Dispatchers.IO) {
+            YouTubeExtractorService.init()
+            val buckets = coroutineScope {
+                seedQueries.map { seed ->
+                    async { searchYouTubePlaylistsInternal(seed, limit = 12) }
+                }.map { it.await() }
+            }
+
+            val seen = HashSet<String>()
+            val interleaved = mutableListOf<ExternalPlaylistSummary>()
+            val maxBucketSize = buckets.maxOfOrNull { it.size } ?: 0
+            for (i in 0 until maxBucketSize) {
+                for (bucket in buckets) {
+                    if (i < bucket.size) {
+                        val item = bucket[i]
+                        val dedupKey = item.id.ifBlank { item.url }
+                        if (seen.add(dedupKey)) {
+                            interleaved.add(item)
+                            if (interleaved.size >= limit) break
+                        }
+                    }
+                }
+                if (interleaved.size >= limit) break
+            }
+
+            if (interleaved.isNotEmpty()) {
+                synchronized(cacheLock) {
+                    searchCache[cacheKey] = TimedEntry(interleaved)
+                }
+            }
+            interleaved
+        }
+    }
+
     suspend fun fetchPlaylistDetails(
         playlistUrlOrId: String,
         sourceHint: String? = null,
         titleHint: String? = null,
         authorHint: String? = null,
         artworkHint: String? = null,
-        maxTracks: Int = 60
+        maxTracks: Int = DEFAULT_MAX_PLAYLIST_TRACKS
     ): ExternalPlaylistDetails? {
         val trimmed = playlistUrlOrId.trim()
         if (trimmed.isBlank()) return null
@@ -301,14 +356,21 @@ object ExternalPlaylistService {
 
                 collectStreamItems(resolvedSource, info.relatedItems, seenIds, collected, maxTracks)
 
-                if (collected.size < maxTracks && info.hasNextPage()) {
+                var hasNext = info.hasNextPage()
+                var nextPage = info.nextPage
+                var pagesFetched = 0
+                while (collected.size < maxTracks && hasNext && nextPage != null && pagesFetched < 10) {
+                    pagesFetched++
                     try {
-                        val nextPage = PlaylistInfo.getMoreItems(streamingService, canonicalUrl, info.nextPage)
-                        collectStreamItems(resolvedSource, nextPage.items, seenIds, collected, maxTracks)
+                        val pageResult = PlaylistInfo.getMoreItems(streamingService, canonicalUrl, nextPage)
+                        collectStreamItems(resolvedSource, pageResult.items, seenIds, collected, maxTracks)
+                        hasNext = pageResult.hasNextPage()
+                        nextPage = pageResult.nextPage
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "Next page fetch skipped for $canonicalUrl: ${e.message}")
+                        Log.w(TAG, "Next page ($pagesFetched) fetch skipped for $canonicalUrl: ${e.message}")
+                        break
                     }
                 }
 
@@ -374,9 +436,11 @@ object ExternalPlaylistService {
             val streamInfo = StreamInfo.getInfo(ServiceList.SoundCloud, pageUrl)
             val audioStreams = streamInfo.audioStreams.orEmpty().filter { it.content.isNotBlank() }
             val best = audioStreams
-                .filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+                .filter {
+                    it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
+                        !it.content.contains(".m3u8", ignoreCase = true)
+                }
                 .maxByOrNull { it.averageBitrate }
-                ?: audioStreams.maxByOrNull { it.averageBitrate }
             val url = best?.content?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             if (url != null) {
                 synchronized(cacheLock) {
@@ -410,39 +474,60 @@ object ExternalPlaylistService {
         return merged
     }
 
-    private fun searchYouTubePlaylistsInternal(query: String, limit: Int): List<ExternalPlaylistSummary> {
-        val results = mutableListOf<ExternalPlaylistSummary>()
-        val seen = HashSet<String>()
+    private suspend fun searchYouTubePlaylistsInternal(query: String, limit: Int): List<ExternalPlaylistSummary> =
+        coroutineScope {
+            fun fetchFilterPaginated(filter: String, targetCount: Int): List<ExternalPlaylistSummary> {
+                val collected = mutableListOf<ExternalPlaylistSummary>()
+                val seenIds = HashSet<String>()
+                try {
+                    val queryHandler = ServiceList.YouTube.searchQHFactory.fromQuery(query, listOf(filter), "")
+                    val firstInfo = SearchInfo.getInfo(ServiceList.YouTube, queryHandler)
 
-        fun collectFromFilter(filter: String) {
-            if (results.size >= limit) return
-            try {
-                val searchInfo = SearchInfo.getInfo(
-                    ServiceList.YouTube,
-                    ServiceList.YouTube.searchQHFactory.fromQuery(query, listOf(filter), "")
-                )
-                for (item in searchInfo.relatedItems) {
-                    if (item is PlaylistInfoItem) {
-                        val summary = playlistItemToSummary(ExternalPlaylistSource.YOUTUBE.id, ServiceList.YouTube, item)
-                        if (summary != null && seen.add(summary.url)) {
-                            results.add(summary)
-                            if (results.size >= limit) break
+                    fun appendPage(items: List<Any?>?) {
+                        if (items.isNullOrEmpty()) return
+                        for (item in items) {
+                            if (item is PlaylistInfoItem) {
+                                val summary = playlistItemToSummary(ExternalPlaylistSource.YOUTUBE.id, ServiceList.YouTube, item)
+                                if (summary != null) {
+                                    val dedupKey = summary.id.ifBlank { summary.url }
+                                    if (seenIds.add(dedupKey)) {
+                                        collected.add(summary)
+                                        if (collected.size >= targetCount) break
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "YouTube playlist search [$filter] failed: ${e.message}")
-            }
-        }
 
-        collectFromFilter(YoutubeSearchQueryHandlerFactory.MUSIC_PLAYLISTS)
-        if (results.size < limit) {
-            collectFromFilter(YoutubeSearchQueryHandlerFactory.PLAYLISTS)
+                    appendPage(firstInfo.relatedItems)
+
+                    var hasNext = firstInfo.hasNextPage()
+                    var nextPage = firstInfo.nextPage
+                    var pageCount = 0
+                    while (collected.size < targetCount && hasNext && nextPage != null && pageCount < 3) {
+                        pageCount++
+                        val more = SearchInfo.getMoreItems(ServiceList.YouTube, queryHandler, nextPage)
+                        appendPage(more.items)
+                        hasNext = more.hasNextPage()
+                        nextPage = more.nextPage
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "YouTube playlist search [$filter] failed: ${e.message}")
+                }
+                return collected
+            }
+
+            val musicDeferred = async { fetchFilterPaginated(YoutubeSearchQueryHandlerFactory.MUSIC_PLAYLISTS, limit) }
+            val standardDeferred = async { fetchFilterPaginated(YoutubeSearchQueryHandlerFactory.PLAYLISTS, limit) }
+
+            val merged = mergePlaylistSummaries(musicDeferred.await(), standardDeferred.await())
+            val seen = HashSet<String>()
+            merged.filter { item ->
+                seen.add(item.id.ifBlank { item.url })
+            }.take(limit)
         }
-        return results
-    }
 
     private fun searchSoundCloudPlaylistsInternal(query: String, limit: Int): List<ExternalPlaylistSummary> {
         val results = mutableListOf<ExternalPlaylistSummary>()
@@ -515,17 +600,18 @@ object ExternalPlaylistService {
     }
 
     private fun streamItemToAudioTrack(sourceId: String, item: StreamInfoItem): AudioTrack? {
+        if (!UnplayableTrackRegistry.isPlayableStreamItem(item)) return null
         val durationSec = item.duration
-        if (durationSec > 3600L || (durationSec in 1 until 10L)) return null
+        if (durationSec > 3600L || durationSec < 10L) return null
 
         val url = item.url?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val title = item.name?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val artist = item.uploaderName?.trim()?.takeIf { it.isNotBlank() }
             ?: if (sourceId == ExternalPlaylistSource.SOUNDCLOUD.id) "SoundCloud" else "YouTube"
         val thumb = extractBestThumbnailUrl(item.thumbnails)
-        val durationMs = if (durationSec > 0L) durationSec * 1000L else 0L
+        val durationMs = durationSec * 1000L
 
-        return if (sourceId == ExternalPlaylistSource.YOUTUBE.id) {
+        val track = if (sourceId == ExternalPlaylistSource.YOUTUBE.id) {
             val videoId = runCatching { ServiceList.YouTube.streamLHFactory.getId(url) }
                 .getOrNull()
                 ?.takeIf { it.isNotBlank() }
@@ -554,6 +640,7 @@ object ExternalPlaylistService {
                 isLiveStream = false
             )
         }
+        return track.takeUnless { UnplayableTrackRegistry.isUnplayable(it.id) }
     }
 
     private fun extractBestThumbnailUrl(thumbnails: List<Image>?): String? {

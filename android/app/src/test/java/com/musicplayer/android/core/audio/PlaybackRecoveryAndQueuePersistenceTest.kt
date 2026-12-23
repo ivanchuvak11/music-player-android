@@ -103,4 +103,35 @@ class PlaybackRecoveryAndQueuePersistenceTest {
         assertEquals(99, tailIdx)
         assertEquals("t_119", tailSlice[tailIdx].id)
     }
+
+    @Test
+    fun buildQueuePersistenceSignature_detectsMiddleReorders() {
+        val q1 = listOf("a", "b", "c", "d").map { AudioTrack(it, it, "Artist", "https://example.com/$it.mp3") }
+        val q2 = listOf("a", "c", "b", "d").map { AudioTrack(it, it, "Artist", "https://example.com/$it.mp3") }
+        val sig1 = com.musicplayer.android.core.viewmodel.MainPlayerViewModel.buildQueuePersistenceSignature(q1, 0)
+        val sig2 = com.musicplayer.android.core.viewmodel.MainPlayerViewModel.buildQueuePersistenceSignature(q2, 0)
+        val sig3 = com.musicplayer.android.core.viewmodel.MainPlayerViewModel.buildQueuePersistenceSignature(q1, 1)
+        assertTrue("Swapping middle items must change signature", sig1 != sig2)
+        assertTrue("Changing currentIndex must change signature", sig1 != sig3)
+    }
+
+    @Test
+    fun pickPreviousHistoryTrack_skipsCurrentAndQueueTracks() {
+        val a = AudioTrack("youtube_a", "A", "Artist", "https://example.com/a.mp3")
+        val b = AudioTrack("youtube_b", "B", "Artist", "https://example.com/b.mp3")
+        val c = AudioTrack("youtube_c", "C", "Artist", "https://example.com/c.mp3")
+        val picked = com.musicplayer.android.core.viewmodel.MainPlayerViewModel.pickPreviousHistoryTrack(
+            history = listOf(a, b, c),
+            currentTrack = a,
+            currentQueue = listOf(a, b)
+        )
+        assertEquals("youtube_c", picked?.id)
+
+        val noneLeft = com.musicplayer.android.core.viewmodel.MainPlayerViewModel.pickPreviousHistoryTrack(
+            history = listOf(a, b),
+            currentTrack = a,
+            currentQueue = listOf(a, b)
+        )
+        assertEquals(null, noneLeft)
+    }
 }

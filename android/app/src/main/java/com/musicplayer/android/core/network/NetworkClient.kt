@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.serialization.json.Json
 import okhttp3.Cache
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,10 +15,13 @@ import retrofit2.Retrofit
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-class AuthInterceptor : Interceptor {
+class AuthInterceptor(
+    private val baseUrlProvider: () -> String? = { null }
+) : Interceptor {
     @Volatile
     var authToken: String? = null
 
+    @Volatile
     var onUnauthorizedListener: (() -> Unit)? = null
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -25,7 +29,11 @@ class AuthInterceptor : Interceptor {
         val builder = original.newBuilder()
 
         val token = authToken
-        if (!token.isNullOrBlank()) {
+        val configuredBase = baseUrlProvider()?.trim()?.toHttpUrlOrNull()
+        val isBackendHost = configuredBase != null &&
+            configuredBase.host.equals(original.url.host, ignoreCase = true) &&
+            configuredBase.port == original.url.port
+        if (!token.isNullOrBlank() && isBackendHost) {
             builder.header("Authorization", "Bearer $token")
         }
 
@@ -37,10 +45,10 @@ object NetworkClient {
     val DEFAULT_BASE_URL: String
         get() = ServerConfig.DEFAULT_LOCAL_BASE_URL
 
-    val authInterceptor = AuthInterceptor()
-
     @Volatile
     private var currentBaseUrl: String = DEFAULT_BASE_URL
+
+    val authInterceptor = AuthInterceptor(baseUrlProvider = { currentBaseUrl })
 
     @Volatile
     private var sessionStore: com.musicplayer.android.core.session.SessionManager? = null
@@ -69,6 +77,26 @@ object NetworkClient {
 
     @Volatile
     private var okHttpClient: OkHttpClient? = null
+
+    @Volatile
+    private var externalOkHttpClient: OkHttpClient? = null
+
+    /**
+     * Dedicated OkHttpClient for third-party CDNs & lyrics services (googlevideo.com, lrclib.net, etc.).
+     * Never attaches backend JWT Authorization headers or triggers token refresh/logout.
+     */
+    fun getExternalOkHttpClient(@Suppress("UNUSED_PARAMETER") context: Context? = null): OkHttpClient {
+        return externalOkHttpClient ?: synchronized(this) {
+            externalOkHttpClient ?: OkHttpClient.Builder()
+                .connectionPool(okhttp3.ConnectionPool(5, 5, TimeUnit.MINUTES))
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+                .also { externalOkHttpClient = it }
+        }
+    }
 
     fun bindSessionManager(sessionManager: com.musicplayer.android.core.session.SessionManager) {
         sessionStore = sessionManager
