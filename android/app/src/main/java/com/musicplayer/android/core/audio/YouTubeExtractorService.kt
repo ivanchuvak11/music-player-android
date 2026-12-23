@@ -3,8 +3,11 @@ package com.musicplayer.android.core.audio
 import android.net.Uri
 import android.util.Log
 import com.musicplayer.android.core.network.YouTubeTrackDto
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -67,6 +70,20 @@ object YouTubeExtractorService {
         }
     }
 
+    fun trimMemory() {
+        synchronized(searchCacheLock) {
+            searchCache.clear()
+            relatedCache.clear()
+        }
+        val now = System.currentTimeMillis()
+        val iterator = streamCache.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value.expiresAt <= now) {
+                iterator.remove()
+            }
+        }
+    }
+
     @Synchronized
     fun init() {
         if (!isInitialized) {
@@ -96,26 +113,30 @@ object YouTubeExtractorService {
 
     private val prefetchJob = kotlinx.coroutines.SupervisorJob()
     private val prefetchScope = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + prefetchJob)
+    private val prefetchSemaphore = Semaphore(3)
 
     /**
-     * Pre-resolves audio stream URLs for upcoming tracks in background concurrently.
-     * When user skips or track transitions, playback starts with 0ms delay!
+     * Pre-resolves audio stream URLs for upcoming tracks in background with bounded concurrency.
+     * Playable tracks start with 0ms delay; unplayable ones are flagged in UnplayableTrackRegistry
+     * and hidden from lists automatically.
      */
     fun prefetchNextTracks(videoIds: List<String>) {
         if (videoIds.isEmpty()) return
         prefetchScope.launch {
-            videoIds.take(4).forEach { id ->
+            videoIds.distinct().take(8).forEach { id ->
                 launch {
                     val cleanId = id.trim().removePrefix("youtube_")
-                    if (cleanId.isNotBlank()) {
+                    if (cleanId.isNotBlank() && !UnplayableTrackRegistry.isUnplayable("youtube_$cleanId")) {
                         val now = System.currentTimeMillis()
                         val cached = streamCache[cleanId]
                         if (cached == null || now >= cached.expiresAt - 300_000L) {
-                            try {
-                                Log.d(TAG, "Prefetching audio stream for track: videoId=$cleanId")
-                                resolveAudioStreamUrlSync(cleanId)
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Prefetch failed for $cleanId: ${e.message}")
+                            prefetchSemaphore.withPermit {
+                                try {
+                                    Log.d(TAG, "Prefetching audio stream for track: videoId=$cleanId")
+                                    resolveAudioStreamUrlSync(cleanId)
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Prefetch failed for $cleanId: ${e.message}")
+                                }
                             }
                         }
                     }
@@ -170,14 +191,17 @@ object YouTubeExtractorService {
 
             if (audioStreams.isNullOrEmpty()) {
                 Log.w(TAG, "No audio streams found for videoId=$cleanId")
+                UnplayableTrackRegistry.markUnplayable("youtube_$cleanId")
                 return null
             }
 
-            // Pick highest bitrate audio stream
-            val bestAudio = audioStreams.maxByOrNull { it.bitrate } ?: audioStreams.first()
-            val streamUrl = bestAudio.content
+            // Pick highest bitrate direct URL audio stream
+            val validStreams = audioStreams.filter { it.isUrl && !it.content.isNullOrBlank() }
+            val bestAudio = validStreams.maxByOrNull { it.bitrate } ?: validStreams.firstOrNull()
+            val streamUrl = bestAudio?.content
 
-            if (!streamUrl.isNullOrBlank()) {
+            if (bestAudio != null && !streamUrl.isNullOrBlank()) {
+                UnplayableTrackRegistry.clearIfPlayable("youtube_$cleanId")
                 // Cache for 2 hours (Google Video CDN URLs are valid for ~6 hours) with LRU bounded capacity
                 putStreamInCache(
                     cleanId,
@@ -189,9 +213,13 @@ object YouTubeExtractorService {
                 Log.i(TAG, "Resolved audio stream URL for videoId=$cleanId (bitrate=${bestAudio.bitrate}bps)")
                 streamUrl
             } else {
+                UnplayableTrackRegistry.markUnplayable("youtube_$cleanId")
                 null
             }
         } catch (e: Exception) {
+            if (UnplayableTrackRegistry.isPermanentlyUnplayableException(e)) {
+                UnplayableTrackRegistry.markUnplayable("youtube_$cleanId")
+            }
             Log.e(TAG, "Failed to resolve stream for videoId=$cleanId: ${e.message}", e)
             null
         }
@@ -227,9 +255,10 @@ object YouTubeExtractorService {
             fun collectItems(items: List<Any?>) {
                 for (item in items) {
                     if (item is StreamInfoItem) {
+                        if (!UnplayableTrackRegistry.isPlayableStreamItem(item)) continue
                         val durationSec = item.duration
-                        // Filter out podcasts, 1-hour albums, or 5-second junk clips (songs are 15s to 20min)
-                        if (durationSec > 1200L || (durationSec > 0 && durationSec < 15L)) continue
+                        // Filter out podcasts, 1-hour albums, or 15-second junk clips (songs are 15s to 20min)
+                        if (durationSec > 1200L || durationSec < 15L) continue
 
                         val id = try {
                             service.streamLHFactory.getId(item.url)
@@ -237,7 +266,10 @@ object YouTubeExtractorService {
                             item.url.substringAfter("v=").substringBefore("&")
                         }
 
-                        if (id.isNotBlank() && seenIds.add(id)) {
+                        if (id.isNotBlank() &&
+                            !UnplayableTrackRegistry.isUnplayable("youtube_$id") &&
+                            seenIds.add(id)
+                        ) {
                             val thumbnail = item.thumbnails.maxByOrNull { it.width * it.height }?.url
                                 ?: item.thumbnails.firstOrNull()?.url
 
@@ -269,6 +301,8 @@ object YouTubeExtractorService {
                     didYouMeanSuggestion = it
                 }
                 collectItems(musicSearchInfo.relatedItems)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "music_songs search failed for '$query', falling back: ${e.message}")
             }
@@ -284,6 +318,8 @@ object YouTubeExtractorService {
                         }
                     }
                     collectItems(videoSearchInfo.relatedItems)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     try {
                         val fallbackHandler = service.searchQHFactory.fromQuery(query.trim())
@@ -294,6 +330,8 @@ object YouTubeExtractorService {
                             }
                         }
                         collectItems(fallbackInfo.relatedItems)
+                    } catch (e2: CancellationException) {
+                        throw e2
                     } catch (e2: Exception) {
                         Log.e(TAG, "Video fallback search failed for '$query': ${e2.message}")
                     }
@@ -312,6 +350,8 @@ object YouTubeExtractorService {
                         val altMusicHandler = service.searchQHFactory.fromQuery(altQuery, listOf("music_songs"), "")
                         val altMusicInfo = SearchInfo.getInfo(service, altMusicHandler)
                         collectItems(altMusicInfo.relatedItems)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                     }
                     if (tracks.size < limit) {
@@ -319,6 +359,8 @@ object YouTubeExtractorService {
                             val altVideoHandler = service.searchQHFactory.fromQuery(altQuery, listOf("videos"), "")
                             val altVideoInfo = SearchInfo.getInfo(service, altVideoHandler)
                             collectItems(altVideoInfo.relatedItems)
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (_: Exception) {
                         }
                     }
@@ -333,6 +375,8 @@ object YouTubeExtractorService {
 
             Log.d(TAG, "Search '$query' found ${tracks.size} tracks directly via client extractor")
             tracks
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Search failed for '$query': ${e.message}", e)
             emptyList()
@@ -371,14 +415,18 @@ object YouTubeExtractorService {
             val seenIds = mutableSetOf<String>()
             for (item in related) {
                 if (item !is StreamInfoItem) continue
+                if (!UnplayableTrackRegistry.isPlayableStreamItem(item)) continue
                 val durationSec = item.duration
-                if (durationSec > 1200L || (durationSec > 0 && durationSec < 15L)) continue
+                if (durationSec > 1200L || durationSec < 15L) continue
                 val id = try {
                     service.streamLHFactory.getId(item.url)
                 } catch (e: Exception) {
                     item.url.substringAfter("v=").substringBefore("&")
                 }
-                if (id.isBlank() || !seenIds.add(id)) continue
+                if (id.isBlank() ||
+                    UnplayableTrackRegistry.isUnplayable("youtube_$id") ||
+                    !seenIds.add(id)
+                ) continue
                 val thumbnail = item.thumbnails.maxByOrNull { it.width * it.height }?.url
                     ?: item.thumbnails.firstOrNull()?.url
                 results.add(
@@ -404,6 +452,8 @@ object YouTubeExtractorService {
 
             Log.d(TAG, "Related tracks for videoId=$cleanId: ${results.size} found")
             results
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getRelatedTracks failed for videoId=$cleanId: ${e.message}")
             emptyList()

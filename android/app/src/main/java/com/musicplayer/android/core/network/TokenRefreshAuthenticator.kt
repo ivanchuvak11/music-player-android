@@ -52,13 +52,21 @@ class TokenRefreshAuthenticator(
     private val lastRejectedNotifyMs = AtomicLong(0L)
 
     override fun authenticate(route: Route?, response: Response): Request? {
+        val configured = baseUrlProvider()?.trim()?.toHttpUrlOrNull()
+        if (configured != null &&
+            (!configured.host.equals(response.request.url.host, ignoreCase = true) ||
+                configured.port != response.request.url.port)
+        ) {
+            return null
+        }
+
         val path = response.request.url.encodedPath.lowercase()
         if (isAuthEndpoint(path)) {
             return null
         }
 
         // Already retried after refresh and still got 401 -> stop loop and expire session
-        if (responseCount(response) >= 2) {
+        if (unauthorizedResponseCount(response) >= 2) {
             notifySessionRejectedOnce()
             return null
         }
@@ -154,12 +162,14 @@ class TokenRefreshAuthenticator(
             path.endsWith("/api/auth/revoke")
     }
 
-    private fun responseCount(response: Response): Int {
-        var count = 1
-        var prior = response.priorResponse
-        while (prior != null) {
-            count++
-            prior = prior.priorResponse
+    private fun unauthorizedResponseCount(response: Response): Int {
+        var count = 0
+        var curr: Response? = response
+        while (curr != null) {
+            if (curr.code == 401) {
+                count++
+            }
+            curr = curr.priorResponse
         }
         return count
     }

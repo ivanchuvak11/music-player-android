@@ -1,6 +1,7 @@
 package com.musicplayer.android.core.audio
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.musicplayer.android.core.database.CachedTrackEntity
@@ -17,6 +18,7 @@ import java.text.Normalizer
 /**
  * Representation of an audio track regardless of its source (Local, Radio, Jamendo, Audius, SoundCloud).
  */
+@Immutable
 @Serializable
 data class AudioTrack(
     val id: String,
@@ -47,26 +49,41 @@ data class AudioTrack(
             .setIsPlayable(true)
             .build()
 
-        return MediaItem.Builder()
+        val mediaItemBuilder = MediaItem.Builder()
             .setMediaId(id)
             .setCustomCacheKey(id)
-            .setUri(effectiveUriString)
             .setMediaMetadata(metadata)
-            .build()
+        if (effectiveUriString.startsWith("/")) {
+            val file = java.io.File(effectiveUriString)
+            val fileUri = Uri.fromFile(file) ?: Uri.parse(file.toURI().toASCIIString())
+            mediaItemBuilder.setUri(fileUri)
+        } else {
+            mediaItemBuilder.setUri(effectiveUriString)
+        }
+        return mediaItemBuilder.build()
     }
 
     companion object {
         fun fromMediaItem(mediaItem: MediaItem, durationMs: Long = 0L): AudioTrack {
             val metadata = mediaItem.mediaMetadata
             val uri = mediaItem.localConfiguration?.uri
-            val uriString = uri?.toString().orEmpty()
-            val isLocal = uri?.scheme == "content" || uri?.scheme == "file"
-            val isLive = mediaItem.mediaId.startsWith("radio_") || (durationMs <= 0L && !isLocal && uriString.contains("radio"))
+            val rawUriString = uri?.toString().orEmpty()
+            val canonicalUriString = if (
+                mediaItem.mediaId.startsWith("youtube_") &&
+                (rawUriString.isBlank() || rawUriString.contains("googlevideo.com", ignoreCase = true))
+            ) {
+                val videoId = mediaItem.mediaId.removePrefix("youtube_").trim()
+                if (videoId.isNotBlank()) "https://www.youtube.com/watch?v=$videoId" else rawUriString
+            } else {
+                rawUriString
+            }
+            val isLocal = uri?.scheme == "content" || uri?.scheme == "file" || canonicalUriString.startsWith("/")
+            val isLive = isLikelyRadioTrack(mediaItem.mediaId, canonicalUriString, durationMs, isLocal)
             return AudioTrack(
                 id = mediaItem.mediaId,
                 title = metadata.title?.toString() ?: "Unknown Title",
                 artist = metadata.artist?.toString() ?: "Unknown Artist",
-                audioUrl = uriString,
+                audioUrl = canonicalUriString,
                 artworkUrl = metadata.artworkUri?.toString(),
                 durationMs = durationMs,
                 isLocal = isLocal,
@@ -163,27 +180,33 @@ data class AudioTrack(
 /**
  * Extension functions converting database entities directly to AudioTrack (Fix #23: Code Duplication elimination).
  */
-fun FavoriteTrackEntity.toAudioTrack(): AudioTrack = AudioTrack(
-    id = id,
-    title = title,
-    artist = artist,
-    audioUrl = audioUrl,
-    artworkUrl = artworkUrl,
-    durationMs = durationMs,
-    isLocal = audioUrl.startsWith("content://") || audioUrl.startsWith("file://"),
-    isLiveStream = audioUrl.contains("radio")
-)
+fun FavoriteTrackEntity.toAudioTrack(): AudioTrack {
+    val isLocalTrack = audioUrl.startsWith("content://") || audioUrl.startsWith("file://") || audioUrl.startsWith("/")
+    return AudioTrack(
+        id = id,
+        title = title,
+        artist = artist,
+        audioUrl = audioUrl,
+        artworkUrl = artworkUrl,
+        durationMs = durationMs,
+        isLocal = isLocalTrack,
+        isLiveStream = isLikelyRadioTrack(id, audioUrl, durationMs, isLocalTrack)
+    )
+}
 
-fun PlayHistoryEntity.toAudioTrack(): AudioTrack = AudioTrack(
-    id = trackId,
-    title = title,
-    artist = artist,
-    audioUrl = audioUrl,
-    artworkUrl = artworkUrl,
-    durationMs = durationMs,
-    isLocal = audioUrl.startsWith("content://") || audioUrl.startsWith("file://"),
-    isLiveStream = audioUrl.contains("radio")
-)
+fun PlayHistoryEntity.toAudioTrack(): AudioTrack {
+    val isLocalTrack = audioUrl.startsWith("content://") || audioUrl.startsWith("file://") || audioUrl.startsWith("/")
+    return AudioTrack(
+        id = trackId,
+        title = title,
+        artist = artist,
+        audioUrl = audioUrl,
+        artworkUrl = artworkUrl,
+        durationMs = durationMs,
+        isLocal = isLocalTrack,
+        isLiveStream = isLikelyRadioTrack(trackId, audioUrl, durationMs, isLocalTrack)
+    )
+}
 
 fun LocalPlaylistTrackEntity.toAudioTrack(): AudioTrack = AudioTrack(
     id = trackId,
@@ -193,7 +216,7 @@ fun LocalPlaylistTrackEntity.toAudioTrack(): AudioTrack = AudioTrack(
     artworkUrl = artworkUrl,
     durationMs = durationMs,
     isLocal = isLocal,
-    isLiveStream = audioUrl.contains("radio")
+    isLiveStream = isLikelyRadioTrack(trackId, audioUrl, durationMs, isLocal)
 )
 
 fun CachedTrackEntity.toAudioTrack(): AudioTrack = AudioTrack(
@@ -213,6 +236,7 @@ fun com.musicplayer.android.core.network.YouTubeTrackDto.toAudioTrack(backendBas
 /**
  * Current playback state observed by UI components.
  */
+@Immutable
 data class PlaybackState(
     val currentTrack: AudioTrack? = null,
     val isPlaying: Boolean = false,
@@ -224,6 +248,7 @@ data class PlaybackState(
     val hasPrevious: Boolean = false,
     val shuffleModeEnabled: Boolean = false,
     val repeatMode: Int = REPEAT_MODE_OFF,
+    val isEnded: Boolean = false,
     val errorMessage: String? = null
 ) {
     companion object {
@@ -608,18 +633,56 @@ private fun isAdjacentTransposition(first: String, second: String): Boolean {
         first[mismatches[1]] == second[mismatches[0]]
 }
 
+internal fun isLikelyRadioTrack(
+    id: String,
+    audioUrl: String,
+    durationMs: Long,
+    isLocal: Boolean
+): Boolean {
+    if (isLocal) return false
+    if (id.startsWith("radio_")) return true
+    if (durationMs > 0L) return false
+    if (
+        id.startsWith("youtube_") ||
+        id.startsWith("soundcloud_") ||
+        id.startsWith("jamendo_") ||
+        id.startsWith("audius_") ||
+        id.startsWith("local_")
+    ) {
+        return false
+    }
+    val lower = audioUrl.lowercase()
+    return lower.contains("/radio/") ||
+        lower.contains("://radio.") ||
+        lower.contains(".radio.") ||
+        lower.contains("icecast") ||
+        lower.contains("shoutcast")
+}
+
+private val KNOWN_TRACK_ID_PREFIXES = listOf(
+    "youtube_", "jamendo_", "audius_", "soundcloud_", "radio_", "local_"
+)
+
+private fun splitKnownTrackPrefix(id: String): Pair<String?, String> {
+    val trimmed = id.trim()
+    val matchedPrefix = KNOWN_TRACK_ID_PREFIXES.firstOrNull { trimmed.startsWith(it) }
+    return if (matchedPrefix != null) {
+        matchedPrefix to trimmed.removePrefix(matchedPrefix)
+    } else {
+        null to trimmed
+    }
+}
+
 /**
  * Robust track ID comparison that normalizes prefixes (such as "youtube_", "jamendo_", etc.)
- * so tracks match seamlessly between ExoPlayer media items, view models, and UI components.
+ * while never equating tracks with conflicting explicit source prefixes.
  */
 fun areTrackIdsEqual(id1: String?, id2: String?): Boolean {
     if (id1 == null || id2 == null) return false
     if (id1 == id2) return true
-    val clean1 = id1.trim().removePrefix("youtube_")
-    val clean2 = id2.trim().removePrefix("youtube_")
-    if (clean1 == clean2) return true
-    val stripped1 = clean1.removePrefix("jamendo_").removePrefix("audius_").removePrefix("soundcloud_").removePrefix("radio_")
-    val stripped2 = clean2.removePrefix("jamendo_").removePrefix("audius_").removePrefix("soundcloud_").removePrefix("radio_")
-    return stripped1.isNotEmpty() && stripped1 == stripped2
+    val (prefix1, raw1) = splitKnownTrackPrefix(id1)
+    val (prefix2, raw2) = splitKnownTrackPrefix(id2)
+    if (prefix1 != null && prefix2 != null && prefix1 != prefix2) return false
+    return raw1.isNotEmpty() && raw1 == raw2
 }
 

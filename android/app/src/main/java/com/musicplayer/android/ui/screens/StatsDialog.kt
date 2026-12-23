@@ -17,8 +17,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,7 +54,7 @@ fun StatsDialog(
                 .fillMaxHeight(0.86f)
                 .clip(RoundedCornerShape(24.dp))
                 .background(DarkRefTheme.SurfaceCard)
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
+                .border(1.dp, DarkRefTheme.HairlineBorder, RoundedCornerShape(24.dp))
                 .padding(18.dp)
         ) {
             // Header
@@ -71,28 +71,29 @@ fun StatsDialog(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(DarkRefTheme.AccentMint.copy(alpha = 0.16f)),
+                            .background(DarkRefTheme.AccentAmber.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.BarChart,
                             contentDescription = null,
-                            tint = DarkRefTheme.AccentMint,
+                            tint = DarkRefTheme.AccentAmber,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                     Column {
                         Text(
                             text = stringResource(R.string.stats_title),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
+                            letterSpacing = (-0.4).sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 18.sp,
                             color = DarkRefTheme.TextPrimary
                         )
                         Text(
                             text = publicOverview?.status?.let { "Сервер: $it" }
                                 ?: stringResource(R.string.stats_subtitle),
                             fontSize = 11.sp,
-                            color = DarkRefTheme.AccentMint
+                            color = DarkRefTheme.AccentAmber
                         )
                     }
                 }
@@ -143,10 +144,10 @@ fun StatsDialog(
                     Surface(
                         onClick = { viewModel.loadStats(key) },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (active) Color.White else DarkRefTheme.SurfaceCardElevated,
+                        color = if (active) DarkRefTheme.PrimaryCtaBg else DarkRefTheme.SurfaceCardElevated,
                         border = BorderStroke(
                             1.dp,
-                            if (active) Color.White else Color.White.copy(alpha = 0.1f)
+                            if (active) DarkRefTheme.PrimaryCtaBg else DarkRefTheme.HairlineBorder
                         ),
                         modifier = Modifier.weight(1f).height(32.dp)
                     ) {
@@ -155,7 +156,7 @@ fun StatsDialog(
                                 text = stringResource(labelRes),
                                 fontSize = 11.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) DarkRefTheme.BackgroundDark else DarkRefTheme.TextSecondary,
+                                color = if (active) DarkRefTheme.PrimaryCtaFg else DarkRefTheme.TextSecondary,
                                 maxLines = 1
                             )
                         }
@@ -170,7 +171,7 @@ fun StatsDialog(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = DarkRefTheme.AccentMint)
+                    CircularProgressIndicator(color = DarkRefTheme.AccentAmber)
                 }
             } else {
                 Column(
@@ -207,6 +208,7 @@ fun StatsDialog(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(DarkRefTheme.SurfaceCardElevated)
+                                .border(1.dp, DarkRefTheme.HairlineBorder, RoundedCornerShape(14.dp))
                                 .padding(12.dp)
                         ) {
                             Text(
@@ -217,7 +219,7 @@ fun StatsDialog(
                         }
                     } else if (userStats != null) {
                         val u = userStats!!
-                        StatsMetricGrid(
+                        PersonalStatsMetricGrid(
                             items = listOf(
                                 "Збережено треків" to "${u.totalSavedItemsCount}",
                                 "Плейлісти" to "${u.playlistsCreatedCount}",
@@ -227,9 +229,9 @@ fun StatsDialog(
                         )
 
                         if (u.topArtists.isNotEmpty()) {
-                            StatsSectionCard(title = stringResource(R.string.stats_top_artists)) {
+                            PersonalStatsSectionCard(title = stringResource(R.string.stats_top_artists)) {
                                 u.topArtists.take(5).forEach { artist ->
-                                    StatsKeyValueRow(
+                                    PersonalStatsKeyValueRow(
                                         label = artist.artist.ifBlank { "Невідомий" },
                                         value = "${artist.trackCount} тр."
                                     )
@@ -238,9 +240,9 @@ fun StatsDialog(
                         }
 
                         if (u.sourceBreakdown.isNotEmpty()) {
-                            StatsSectionCard(title = stringResource(R.string.stats_sources)) {
+                            PersonalStatsSectionCard(title = stringResource(R.string.stats_sources)) {
                                 u.sourceBreakdown.forEach { src ->
-                                    StatsKeyValueRow(
+                                    PersonalStatsKeyValueRow(
                                         label = src.source.uppercase(),
                                         value = "${src.count} (${src.percentage}%)"
                                     )
@@ -249,7 +251,7 @@ fun StatsDialog(
                         }
 
                         if (u.recentActivity.isNotEmpty()) {
-                            StatsSectionCard(title = stringResource(R.string.stats_recent_activity)) {
+                            PersonalStatsSectionCard(title = stringResource(R.string.stats_recent_activity)) {
                                 u.recentActivity.take(5).forEach { item ->
                                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                                         Text(
@@ -283,7 +285,7 @@ fun StatsDialog(
                             color = DarkRefTheme.TextPrimary
                         )
 
-                        StatsMetricGrid(
+                        PersonalStatsMetricGrid(
                             items = listOf(
                                 "Користувачі" to "${r.totalUsers} (+${r.newUsersInPeriod})",
                                 "Плейлісти" to "${r.totalPlaylists} (+${r.newPlaylistsInPeriod})",
@@ -293,9 +295,9 @@ fun StatsDialog(
                         )
 
                         if (r.platformTopArtists.isNotEmpty()) {
-                            StatsSectionCard(title = "Топ виконавці платформи") {
+                            PersonalStatsSectionCard(title = "Топ виконавці платформи") {
                                 r.platformTopArtists.take(5).forEach { artist ->
-                                    StatsKeyValueRow(
+                                    PersonalStatsKeyValueRow(
                                         label = artist.artist.ifBlank { "Невідомий" },
                                         value = "${artist.trackCount} тр."
                                     )
@@ -304,9 +306,9 @@ fun StatsDialog(
                         }
 
                         if (r.platformSourceDistribution.isNotEmpty()) {
-                            StatsSectionCard(title = "Джерела на платформі") {
+                            PersonalStatsSectionCard(title = "Джерела на платформі") {
                                 r.platformSourceDistribution.forEach { src ->
-                                    StatsKeyValueRow(
+                                    PersonalStatsKeyValueRow(
                                         label = src.source.uppercase(),
                                         value = "${src.count} (${src.percentage}%)"
                                     )
@@ -318,10 +320,10 @@ fun StatsDialog(
                     // Public Overview Section
                     if (publicOverview != null) {
                         val o = publicOverview!!
-                        StatsSectionCard(title = stringResource(R.string.stats_overview_section)) {
-                            StatsKeyValueRow("Статус API", o.status)
-                            StatsKeyValueRow("Публічні плейлісти", "${o.totalPublicPlaylistsCount}")
-                            StatsKeyValueRow("Публічні треки", "${o.totalPublicTracksCount}")
+                        PersonalStatsSectionCard(title = stringResource(R.string.stats_overview_section)) {
+                            PersonalStatsKeyValueRow("Статус API", o.status)
+                            PersonalStatsKeyValueRow("Публічні плейлісти", "${o.totalPublicPlaylistsCount}")
+                            PersonalStatsKeyValueRow("Публічні треки", "${o.totalPublicTracksCount}")
                             if (o.supportedSources.isNotEmpty()) {
                                 Text(
                                     text = "Джерела: ${o.supportedSources.joinToString(", ")}",
@@ -339,11 +341,12 @@ fun StatsDialog(
             Button(
                 onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = DarkRefTheme.PrimaryCtaBg)
             ) {
                 Text(
                     text = stringResource(R.string.btn_close),
-                    color = DarkRefTheme.BackgroundDark,
+                    color = DarkRefTheme.PrimaryCtaFg,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -352,7 +355,7 @@ fun StatsDialog(
 }
 
 @Composable
-private fun StatsMetricGrid(items: List<Pair<String, String>>) {
+private fun PersonalStatsMetricGrid(items: List<Pair<String, String>>) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.chunked(2).forEach { rowItems ->
             Row(
@@ -365,13 +368,14 @@ private fun StatsMetricGrid(items: List<Pair<String, String>>) {
                             .weight(1f)
                             .clip(RoundedCornerShape(14.dp))
                             .background(DarkRefTheme.SurfaceCardElevated)
+                            .border(1.dp, DarkRefTheme.HairlineBorder, RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Text(
                             text = value,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = DarkRefTheme.AccentMint,
+                            color = DarkRefTheme.AccentAmber,
                             maxLines = 1
                         )
                         Spacer(modifier = Modifier.height(2.dp))
@@ -390,7 +394,7 @@ private fun StatsMetricGrid(items: List<Pair<String, String>>) {
 }
 
 @Composable
-private fun StatsSectionCard(
+private fun PersonalStatsSectionCard(
     title: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -399,6 +403,7 @@ private fun StatsSectionCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(DarkRefTheme.SurfaceCardElevated)
+            .border(1.dp, DarkRefTheme.HairlineBorder, RoundedCornerShape(14.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -413,7 +418,7 @@ private fun StatsSectionCard(
 }
 
 @Composable
-private fun StatsKeyValueRow(label: String, value: String) {
+private fun PersonalStatsKeyValueRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,

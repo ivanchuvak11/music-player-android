@@ -1,9 +1,12 @@
 package com.musicplayer.android.ui.screens
 
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -14,19 +17,24 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.musicplayer.android.R
+import androidx.compose.ui.window.DialogProperties
 import com.musicplayer.android.core.audio.AudioEffectsState
+import com.musicplayer.android.core.audio.PlaybackSettingsStore
 import com.musicplayer.android.core.viewmodel.MainPlayerViewModel
+import com.musicplayer.android.ui.components.rememberTactilePressScale
 import com.musicplayer.android.ui.theme.DarkRefTheme
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -38,18 +46,22 @@ fun EqualizerDialog(
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
+    val (closeInteraction, closeScale) = rememberTactilePressScale(pressedScale = 0.96f)
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.85f)
+                .fillMaxWidth(0.92f)
+                .heightIn(max = 650.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(DarkRefTheme.SurfaceCard)
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
-                .padding(20.dp)
+                .border(1.dp, DarkRefTheme.HairlineBorder, RoundedCornerShape(24.dp))
+                .padding(18.dp)
         ) {
-            // Header with Equalizer icon
+            // Заголовок і перемикач живлення еквалайзера
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -57,54 +69,62 @@ fun EqualizerDialog(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(DarkRefTheme.AccentMint.copy(alpha = 0.16f)),
+                            .background(DarkRefTheme.AccentAmber.copy(alpha = 0.14f))
+                            .border(1.dp, DarkRefTheme.AccentAmber.copy(alpha = 0.28f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
                             contentDescription = null,
-                            tint = DarkRefTheme.AccentMint,
+                            tint = DarkRefTheme.AccentAmber,
                             modifier = Modifier.size(20.dp)
                         )
                     }
 
                     Column {
                         Text(
-                            text = stringResource(R.string.equalizer_title),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
+                            text = "Еквалайзер",
+                            letterSpacing = (-0.4).sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 19.sp,
                             color = DarkRefTheme.TextPrimary
                         )
+                        Spacer(modifier = Modifier.height(2.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = if (audioEffectsState.isHeadphonesConnected)
+                                imageVector = if (audioEffectsState.isHeadphonesConnected) {
                                     Icons.Rounded.Headphones
-                                else
-                                    Icons.AutoMirrored.Rounded.VolumeUp,
+                                } else {
+                                    Icons.AutoMirrored.Rounded.VolumeUp
+                                },
                                 contentDescription = null,
-                                tint = if (audioEffectsState.isHeadphonesConnected)
-                                    DarkRefTheme.AccentMint
-                                else
-                                    DarkRefTheme.TextSecondary,
+                                tint = if (audioEffectsState.isHeadphonesConnected) {
+                                    DarkRefTheme.AccentAmber
+                                } else {
+                                    DarkRefTheme.TextSecondary
+                                },
                                 modifier = Modifier.size(13.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = if (audioEffectsState.isHeadphonesConnected)
-                                    stringResource(R.string.headphones_connected)
-                                else
-                                    stringResource(R.string.headphones_required),
+                                text = if (audioEffectsState.isHeadphonesConnected) {
+                                    "Навушники / Bluetooth"
+                                } else {
+                                    "Динамік пристрою"
+                                },
                                 fontSize = 11.sp,
-                                color = if (audioEffectsState.isHeadphonesConnected)
-                                    DarkRefTheme.AccentMint
-                                else
+                                color = if (audioEffectsState.isHeadphonesConnected) {
+                                    DarkRefTheme.AccentAmber
+                                } else {
                                     DarkRefTheme.TextSecondary
+                                }
                             )
                         }
                     }
@@ -116,17 +136,13 @@ fun EqualizerDialog(
                         viewModel.setEqualizerEnabled(desired)
                         Toast.makeText(
                             context,
-                            if (desired) {
-                                context.getString(R.string.equalizer_enabled_toast)
-                            } else {
-                                context.getString(R.string.equalizer_disabled_toast)
-                            },
+                            if (desired) "Еквалайзер увімкнено" else "Еквалайзер вимкнено",
                             Toast.LENGTH_SHORT
                         ).show()
                     },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = DarkRefTheme.BackgroundDark,
-                        checkedTrackColor = DarkRefTheme.AccentMint,
+                        checkedTrackColor = DarkRefTheme.AccentAmber,
                         uncheckedThumbColor = DarkRefTheme.TextSecondary,
                         uncheckedTrackColor = DarkRefTheme.SurfaceCardElevated
                     )
@@ -135,45 +151,45 @@ fun EqualizerDialog(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (!audioEffectsState.isHeadphonesConnected) {
-                Box(
+            if (audioEffectsState.isEnabled) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(DarkRefTheme.SurfaceCardElevated)
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
-                        .padding(10.dp)
+                        .weight(1f, fill = false)
+                        .verticalScroll(scrollState)
                 ) {
-                    Text(
-                        text = stringResource(R.string.headphones_warning),
-                        fontSize = 11.sp,
-                        color = DarkRefTheme.TextSecondary
-                    )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            // Scrollable EQ controls
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(scrollState)
-            ) {
-                if (audioEffectsState.isEnabled) {
-                    // Reset Button
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = DarkRefTheme.AccentAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Пресети звучання",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DarkRefTheme.TextPrimary
+                            )
+                        }
+
                         OutlinedButton(
                             onClick = { viewModel.resetEqualizer() },
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
+                            border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = DarkRefTheme.SurfaceCardElevated
                             ),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.height(30.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.RestartAlt,
@@ -183,36 +199,15 @@ fun EqualizerDialog(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = stringResource(R.string.equalizer_reset),
+                                text = "Скинути 0 dB",
                                 fontSize = 11.sp,
                                 color = DarkRefTheme.TextPrimary
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // Presets
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = DarkRefTheme.AccentMint,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.equalizer_presets_title),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = DarkRefTheme.TextPrimary
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // FlowRow ensures chips wrap properly across any screen width with zero cutoffs
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -221,14 +216,30 @@ fun EqualizerDialog(
                     ) {
                         AudioEffectsState.AVAILABLE_PRESETS.forEach { preset ->
                             val isSelected = audioEffectsState.currentPreset == preset
+                            val chipBg by animateColorAsState(
+                                targetValue = if (isSelected) {
+                                    DarkRefTheme.AccentAmber.copy(alpha = 0.18f)
+                                } else {
+                                    DarkRefTheme.SurfaceCardElevated
+                                },
+                                animationSpec = tween(durationMillis = 160),
+                                label = "eqPresetBg"
+                            )
+                            val chipBorder by animateColorAsState(
+                                targetValue = if (isSelected) {
+                                    DarkRefTheme.AccentAmber.copy(alpha = 0.65f)
+                                } else {
+                                    DarkRefTheme.HairlineBorder
+                                },
+                                animationSpec = tween(durationMillis = 160),
+                                label = "eqPresetBorder"
+                            )
+
                             Surface(
                                 onClick = { viewModel.setEqualizerPreset(preset) },
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) DarkRefTheme.AccentMint.copy(alpha = 0.20f) else DarkRefTheme.SurfaceCardElevated,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) DarkRefTheme.AccentMint.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.08f)
-                                )
+                                color = chipBg,
+                                border = BorderStroke(1.dp, chipBorder)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -246,14 +257,14 @@ fun EqualizerDialog(
                                             else -> Icons.Rounded.Tune
                                         },
                                         contentDescription = null,
-                                        tint = if (isSelected) DarkRefTheme.AccentMint else DarkRefTheme.TextSecondary,
+                                        tint = if (isSelected) DarkRefTheme.AccentAmber else DarkRefTheme.TextSecondary,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
                                         text = preset,
                                         fontSize = 11.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) DarkRefTheme.AccentMint else DarkRefTheme.TextPrimary,
+                                        color = if (isSelected) DarkRefTheme.AccentAmber else DarkRefTheme.TextPrimary,
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -264,7 +275,7 @@ fun EqualizerDialog(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Bass Boost Section
+                    // Bass Boost
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -277,11 +288,11 @@ fun EqualizerDialog(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
                                 contentDescription = null,
-                                tint = DarkRefTheme.AccentMint,
+                                tint = DarkRefTheme.AccentAmber,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = stringResource(R.string.equalizer_bass_boost),
+                                text = "Підсилення басу",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = DarkRefTheme.TextPrimary
@@ -289,13 +300,13 @@ fun EqualizerDialog(
                         }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = DarkRefTheme.AccentMint.copy(alpha = 0.15f)
+                            color = DarkRefTheme.AccentAmber.copy(alpha = 0.15f)
                         ) {
                             Text(
                                 text = "${audioEffectsState.bassBoostStrength / 10}%",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = DarkRefTheme.AccentMint,
+                                color = DarkRefTheme.AccentAmber,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
@@ -306,15 +317,98 @@ fun EqualizerDialog(
                         valueRange = 0f..1000f,
                         modifier = Modifier.fillMaxWidth(),
                         colors = SliderDefaults.colors(
-                            thumbColor = DarkRefTheme.AccentMint,
-                            activeTrackColor = DarkRefTheme.AccentMint,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.15f)
+                            thumbColor = DarkRefTheme.AccentAmber,
+                            activeTrackColor = DarkRefTheme.AccentAmber,
+                            inactiveTrackColor = DarkRefTheme.TextPrimary.copy(alpha = 0.14f)
                         )
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                    // Frequency Bands Section
+                    // Unified Volume Normalization / Loudness Enhancer (single clean control, zero duplication)
+                    val playbackPrefs = PlaybackSettingsStore.prefsState
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = DarkRefTheme.AccentAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Вирівнювання гучності",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DarkRefTheme.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val isAutoNorm = playbackPrefs.volumeNormalization && audioEffectsState.loudnessEnhancerGainMb > 0
+                            Surface(
+                                onClick = {
+                                    PlaybackSettingsStore.setVolumeNormalization(context, !isAutoNorm)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isAutoNorm) DarkRefTheme.AccentAmber.copy(alpha = 0.22f) else DarkRefTheme.SurfaceCardElevated,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isAutoNorm) DarkRefTheme.AccentAmber.copy(alpha = 0.6f) else DarkRefTheme.HairlineBorder
+                                )
+                            ) {
+                                Text(
+                                    text = if (isAutoNorm) "Авто ON" else "Авто",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isAutoNorm) DarkRefTheme.AccentAmber else DarkRefTheme.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = DarkRefTheme.AccentAmber.copy(alpha = 0.15f)
+                            ) {
+                                val boostDb = audioEffectsState.loudnessEnhancerGainMb / 100f
+                                Text(
+                                    text = if (audioEffectsState.loudnessEnhancerGainMb > 0) {
+                                        "+${String.format(java.util.Locale.US, "%.1f", boostDb)} дБ"
+                                    } else {
+                                        "0.0 дБ"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = DarkRefTheme.AccentAmber,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    Slider(
+                        value = audioEffectsState.loudnessEnhancerGainMb.toFloat(),
+                        onValueChange = { viewModel.setLoudnessEnhancerGain(it.toInt()) },
+                        valueRange = 0f..1000f,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = DarkRefTheme.AccentAmber,
+                            activeTrackColor = DarkRefTheme.AccentAmber,
+                            inactiveTrackColor = DarkRefTheme.TextPrimary.copy(alpha = 0.14f)
+                        )
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -322,11 +416,11 @@ fun EqualizerDialog(
                         Icon(
                             imageVector = Icons.Rounded.Equalizer,
                             contentDescription = null,
-                            tint = DarkRefTheme.AccentMint,
+                            tint = DarkRefTheme.AccentAmber,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = stringResource(R.string.equalizer_bands_title),
+                            text = "Смуги частот (5-смуговий EQ)",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = DarkRefTheme.TextPrimary
@@ -337,14 +431,14 @@ fun EqualizerDialog(
                     for (i in 0 until audioEffectsState.numberOfBands) {
                         val band = i.toShort()
                         val level = audioEffectsState.bandLevels[band] ?: 0.toShort()
-                        val label = AudioEffectsState.BAND_LABELS[band] ?: "Band ${i + 1}"
+                        val label = AudioEffectsState.BAND_LABELS[band] ?: "Смуга ${i + 1}"
                         val dbValue = level.toFloat() / 100f
                         val dbText = if (dbValue >= 0f) "+${"%.1f".format(dbValue)} dB" else "${"%.1f".format(dbValue)} dB"
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 3.dp)
+                                .padding(vertical = 2.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -355,56 +449,74 @@ fun EqualizerDialog(
                                     text = dbText,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (level != 0.toShort()) DarkRefTheme.AccentMint else Color.White
+                                    color = if (level != 0.toShort()) DarkRefTheme.AccentAmber else DarkRefTheme.TextPrimary
                                 )
                             }
                             Slider(
-                                value = level.toFloat().coerceIn(audioEffectsState.minBandLevel.toFloat(), audioEffectsState.maxBandLevel.toFloat()),
+                                value = level.toFloat().coerceIn(
+                                    audioEffectsState.minBandLevel.toFloat(),
+                                    audioEffectsState.maxBandLevel.toFloat()
+                                ),
                                 onValueChange = { newLevel ->
                                     viewModel.setEqualizerBandLevel(band, newLevel.toInt().toShort())
                                 },
                                 valueRange = audioEffectsState.minBandLevel.toFloat()..audioEffectsState.maxBandLevel.toFloat(),
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = SliderDefaults.colors(
-                                    thumbColor = DarkRefTheme.AccentMint,
-                                    activeTrackColor = DarkRefTheme.AccentMint,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.15f)
+                                    thumbColor = DarkRefTheme.AccentAmber,
+                                    activeTrackColor = DarkRefTheme.AccentAmber,
+                                    inactiveTrackColor = DarkRefTheme.TextPrimary.copy(alpha = 0.14f)
                                 )
                             )
                         }
                     }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.equalizer_enable),
-                            fontSize = 13.sp,
-                            color = DarkRefTheme.TextSecondary
-                        )
-                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(DarkRefTheme.BackgroundDark.copy(alpha = 0.55f))
+                        .border(1.dp, DarkRefTheme.DividerSubtle, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = DarkRefTheme.TextMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Увімкніть перемикач угорі, щоб обрати пресет або налаштувати частоти.",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = DarkRefTheme.TextSecondary
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             Surface(
                 onClick = onDismiss,
+                interactionSource = closeInteraction,
                 shape = RoundedCornerShape(14.dp),
-                color = DarkRefTheme.SurfaceCardElevated,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                color = DarkRefTheme.PrimaryCtaBg,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(44.dp)
+                    .graphicsLayer {
+                        scaleX = closeScale
+                        scaleY = closeScale
+                    }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = stringResource(R.string.btn_close),
-                        color = DarkRefTheme.TextPrimary,
-                        fontSize = 13.sp,
+                        text = "Закрити",
+                        color = DarkRefTheme.PrimaryCtaFg,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }

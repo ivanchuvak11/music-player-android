@@ -48,7 +48,7 @@ object MultilingualSearchHelper {
         "для", "під", "про", "без", "на", "у", "в", "і", "й", "та", "або", "з", "із", "зі", "до"
     )
 
-    // Multi-word and single-word artist phonetic mappings (longest match first)
+    // Multi-word and single-word artist phonetic mappings (longest match first via sorted keys)
     private val artistPhoneticMap = linkedMapOf(
         "імеджин драгонс" to "imagine dragons",
         "імеджін драгонс" to "imagine dragons",
@@ -147,6 +147,7 @@ object MultilingualSearchHelper {
 
     // Exact token dictionary (safe for short <= 4-char roots so "року" != "rock")
     private val exactMusicTokens = mapOf(
+        // Genres
         "рок" to "rock",
         "роком" to "rock",
         "поп" to "pop",
@@ -172,6 +173,7 @@ object MultilingualSearchHelper {
         "транс" to "trance",
         "трансу" to "trance",
         "інді" to "indie",
+        // Moods / Activities / Time
         "чіл" to "chill",
         "чил" to "chill",
         "ніч" to "night",
@@ -211,6 +213,7 @@ object MultilingualSearchHelper {
         "нова" to "new",
         "новий" to "new",
         "топ" to "top",
+        // Instruments / Format
         "бас" to "bass",
         "баси" to "bass",
         "басів" to "bass",

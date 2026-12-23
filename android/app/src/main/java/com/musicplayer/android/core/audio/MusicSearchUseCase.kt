@@ -54,7 +54,7 @@ class MusicSearchUseCase(
         // Offline fallback: return cached results without attempting network
         if (!isOnline()) {
             Log.w(TAG, "Device is offline — returning cached results for query: $query")
-            val cached = loadCachedResults()
+            val cached = loadCachedResults(query)
             return MultiSourceSearchResult(
                 tracks = cached,
                 errors = mapOf("all" to MusicSourceError.NoNetwork()),
@@ -118,7 +118,15 @@ class MusicSearchUseCase(
                     Log.d(TAG, "SoundCloud: empty response for query='$query'")
                     Result.success(emptyList())
                 } else {
-                    val tracks = body.map { UnifiedTrack.fromSoundCloud(it) }
+                    val tracks = body
+                        .filter { dto ->
+                            dto.externalId.isNotBlank() &&
+                                dto.title.isNotBlank() &&
+                                !UnplayableTrackRegistry.isUnavailablePlaceholderTitle(dto.title) &&
+                                (dto.durationMs == null || dto.durationMs <= 0L || dto.durationMs >= 15_000L) &&
+                                !UnplayableTrackRegistry.isUnplayable("soundcloud_${dto.externalId}")
+                        }
+                        .map { UnifiedTrack.fromSoundCloud(it) }
                     Log.d(TAG, "SoundCloud: ${tracks.size} results")
                     Result.success(tracks)
                 }
@@ -169,19 +177,25 @@ class MusicSearchUseCase(
     }
 
     /**
-     * Returns all tracks from Room cache for offline fallback (ТЗ Section 5).
-     * Maps CachedTrackEntity back to UnifiedTrack using the composite ID pattern.
+     * Returns matching tracks from Room cache for offline fallback (ТЗ Section 5).
+     * Maps CachedTrackEntity back to UnifiedTrack and filters/ranks by query relevance.
      */
-    private suspend fun loadCachedResults(): List<UnifiedTrack> {
+    private suspend fun loadCachedResults(query: String): List<UnifiedTrack> {
         return try {
             cachedTrackDao.getAllCachedTracksSync().mapNotNull { entity ->
-                // Decode source from composite ID pattern "{source}_{externalId}"
+                val hasDownloadedFile = entity.hasValidDownloadedFile()
+                if (!hasDownloadedFile) return@mapNotNull null
                 val separatorIndex = entity.id.indexOf('_')
-                if (separatorIndex < 0) return@mapNotNull null
-                val sourceStr = entity.id.substring(0, separatorIndex)
-                val externalId = entity.id.substring(separatorIndex + 1)
-                val source = TrackSource.fromString(sourceStr)
-                UnifiedTrack(
+                val (source, externalId) = if (separatorIndex > 0) {
+                    val sourceStr = entity.id.substring(0, separatorIndex)
+                    val ext = entity.id.substring(separatorIndex + 1)
+                    TrackSource.fromString(sourceStr) to ext
+                } else if (entity.localFilePath != null) {
+                    TrackSource.LOCAL to entity.id
+                } else {
+                    return@mapNotNull null
+                }
+                val track = UnifiedTrack(
                     source = source,
                     externalId = externalId,
                     title = entity.title,
@@ -190,7 +204,11 @@ class MusicSearchUseCase(
                     durationMs = entity.durationMs,
                     streamUrl = entity.localFilePath ?: entity.originalUrl
                 )
+                val relevance = track.toAudioTrack().calculateSearchRelevanceScore(query)
+                if (relevance > 0) Triple(hasDownloadedFile, relevance, track) else null
             }
+                .sortedWith(compareByDescending<Triple<Boolean, Int, UnifiedTrack>> { it.first }.thenByDescending { it.second })
+                .map { it.third }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load cached results: ${e.message}", e)
             emptyList()

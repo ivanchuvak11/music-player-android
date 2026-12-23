@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Music Player</string>
+    <string name="app_name">Music Player Personal</string>
     <string name="app_subtitle">Full audio dashboard: player, auth, radio, Room database</string>
     <string name="status_online">🟢 Online</string>
     <string name="status_offline">🔴 Offline</string>
@@ -67,18 +67,20 @@
 
     <!-- Radio -->
     <string name="radio_title">Online Radio</string>
-    <string name="radio_live_badge">LIVE 🟢</string>
+    <string name="radio_live_badge">LIVE</string>
+    <string name="radio_all_genres">All</string>
+    <string name="radio_all_stations">Broadcast Stations</string>
 
     <!-- EQ Presets & Effects -->
-    <string name="equalizer_title">Equalizer &amp; Effects</string>
-    <string name="headphones_connected">🎧 Headphones connected</string>
-    <string name="headphones_required">🔊 Device speaker</string>
-    <string name="headphones_warning">Equalizer works on speaker too. Avoid excessive bass boost at maximum speaker volume.</string>
-    <string name="equalizer_enable">Enable Equalizer:</string>
-    <string name="equalizer_reset">🔄 0 dB</string>
-    <string name="equalizer_presets_title">Sound Presets:</string>
-    <string name="equalizer_bass_boost">Bass Boost:</string>
-    <string name="equalizer_bands_title">Frequency Bands (5-band EQ):</string>
+    <string name="equalizer_title">Equalizer</string>
+    <string name="headphones_connected">Headphones / Bluetooth</string>
+    <string name="headphones_required">Device Speaker</string>
+    <string name="headphones_warning">Works without headphones too. Keep bass moderate at max speaker volume.</string>
+    <string name="equalizer_enable">Switch on the equalizer above to pick a preset or tune bands.</string>
+    <string name="equalizer_reset">Reset 0 dB</string>
+    <string name="equalizer_presets_title">Sound Presets</string>
+    <string name="equalizer_bass_boost">Bass Boost</string>
+    <string name="equalizer_bands_title">Frequency Bands (5-band EQ)</string>
     <string name="preset_flat">Flat</string>
     <string name="preset_bass">Bass Boost</string>
     <string name="preset_rock">Rock</string>
@@ -86,8 +88,8 @@
     <string name="preset_jazz">Jazz</string>
     <string name="preset_classical">Classical</string>
     <string name="preset_custom">Custom</string>
-    <string name="equalizer_headphones_toast">🎧 Equalizer requires headphones!</string>
-    <string name="equalizer_enabled_toast">🎚 Equalizer enabled</string>
+    <string name="equalizer_headphones_toast">Equalizer works on speaker too</string>
+    <string name="equalizer_enabled_toast">Equalizer enabled</string>
     <string name="equalizer_disabled_toast">Equalizer disabled (pure sound)</string>
 
     <!-- Sleep Timer -->
@@ -111,6 +113,17 @@
     <string name="btn_select_all">Select All</string>
     <string name="btn_deselect_all">Deselect All</string>
     <string name="btn_clear_history">Clear</string>
+    <string name="btn_delete">Delete</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_shuffle">Shuffle</string>
+    <string name="lib_filter_all">All</string>
+    <string name="lib_filter_downloaded">Downloaded</string>
+    <string name="lib_search_hint">Filter by title or artist…</string>
+    <string name="delete_track_title">Delete from device?</string>
+    <string name="delete_track_confirm_single">\"%1$s\" will be permanently removed from device storage.</string>
+    <string name="delete_track_confirm_multi">The selected %1$d audio files will be permanently removed from device storage.</string>
+    <string name="delete_playlist_title">Delete playlist?</string>
+    <string name="delete_playlist_confirm">Playlist \"%1$s\" will be removed from your library.</string>
     <string name="create_new_playlist">Create new playlist</string>
     <string name="new_playlist_hint">New playlist name…</string>
     <string name="btn_create">Create</string>
@@ -158,16 +171,16 @@
     <string name="stats_login_prompt">Sign in to view your personal cloud statistics.</string>
 
     <!-- External & Curated Playlists -->
-    <string name="header_curated_playlists">Curated &amp; Service Playlists</string>
+    <string name="header_curated_playlists">Curated Playlists</string>
     <string name="header_genres">Genres &amp; Moods</string>
-    <string name="playlist_import_btn">YouTube / SoundCloud playlists</string>
-    <string name="playlist_import_title">Service Playlists</string>
-    <string name="playlist_search_hint">Search or paste URL (YouTube / SoundCloud set)</string>
+    <string name="playlist_import_btn">YouTube playlists</string>
+    <string name="playlist_import_title">YouTube Playlists</string>
+    <string name="playlist_search_hint">Search playlists or YouTube URL (list=…)</string>
     <string name="playlist_open_url_btn">Open</string>
     <string name="playlist_save_to_library">Save to library</string>
     <string name="playlist_saved_toast">Playlist \"%1$s\" saved</string>
     <string name="playlist_loading_tracks">Loading playlist tracks…</string>
-    <string name="playlist_empty_results">Search playlists by topic or paste a YouTube / SoundCloud playlist link.</string>
+    <string name="playlist_empty_results">Search playlists by topic or paste a YouTube link.</string>
     <string name="playlist_detected_banner">Playlist detected (%1$s) — open tracks</string>
     <string name="playlist_source_all">All</string>
     <string name="playlist_source_youtube">YouTube</string>

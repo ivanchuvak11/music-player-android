@@ -67,18 +67,20 @@
 
     <!-- Radio -->
     <string name="radio_title">Онлайн-радіо</string>
-    <string name="radio_live_badge">LIVE 🟢</string>
+    <string name="radio_live_badge">LIVE</string>
+    <string name="radio_all_genres">Усі</string>
+    <string name="radio_all_stations">Станції ефіру</string>
 
     <!-- EQ Presets & Effects -->
-    <string name="equalizer_title">Еквалайзер та Ефекти</string>
-    <string name="headphones_connected">🎧 Навушники підключено</string>
-    <string name="headphones_required">🔊 Динамік пристрою</string>
-    <string name="headphones_warning">Еквалайзер працює і без навушників. На максимальній гучності динаміка не завищуйте бас.</string>
-    <string name="equalizer_enable">Увімкнути еквалайзер:</string>
-    <string name="equalizer_reset">🔄 0 dB</string>
-    <string name="equalizer_presets_title">Пресети звучання:</string>
-    <string name="equalizer_bass_boost">Підсилення басу (Bass Boost):</string>
-    <string name="equalizer_bands_title">Смуги частот (5-смуговий Еквалайзер):</string>
+    <string name="equalizer_title">Еквалайзер</string>
+    <string name="headphones_connected">Навушники / Bluetooth</string>
+    <string name="headphones_required">Динамік пристрою</string>
+    <string name="headphones_warning">Працює і без навушників. На максимумі гучності не перекручуйте бас.</string>
+    <string name="equalizer_enable">Увімкніть перемикач угорі, щоб обрати пресет або налаштувати частоти.</string>
+    <string name="equalizer_reset">Скинути 0 dB</string>
+    <string name="equalizer_presets_title">Пресети звучання</string>
+    <string name="equalizer_bass_boost">Підсилення басу</string>
+    <string name="equalizer_bands_title">Смуги частот (5-смуговий EQ)</string>
     <string name="preset_flat">Звичайний</string>
     <string name="preset_bass">Підсилений бас</string>
     <string name="preset_rock">Рок</string>
@@ -86,8 +88,8 @@
     <string name="preset_jazz">Джаз</string>
     <string name="preset_classical">Класика</string>
     <string name="preset_custom">Власний</string>
-    <string name="equalizer_headphones_toast">🎧 Еквалайзер можна увімкнути лише з навушниками!</string>
-    <string name="equalizer_enabled_toast">🎚 Еквалайзер увімкнено</string>
+    <string name="equalizer_headphones_toast">Еквалайзер працює і без навушників</string>
+    <string name="equalizer_enabled_toast">Еквалайзер увімкнено</string>
     <string name="equalizer_disabled_toast">Еквалайзер вимкнено (чистий звук)</string>
 
     <!-- Sleep Timer -->
@@ -111,6 +113,17 @@
     <string name="btn_select_all">Обрати всі</string>
     <string name="btn_deselect_all">Зняти всі</string>
     <string name="btn_clear_history">Очистити</string>
+    <string name="btn_delete">Видалити</string>
+    <string name="btn_cancel">Скасувати</string>
+    <string name="btn_shuffle">Перемішати</string>
+    <string name="lib_filter_all">Усі</string>
+    <string name="lib_filter_downloaded">Завантажені</string>
+    <string name="lib_search_hint">Фільтр за назвою або виконавцем…</string>
+    <string name="delete_track_title">Видалити з пристрою?</string>
+    <string name="delete_track_confirm_single">Файл «%1$s» буде назавжди видалено з пам\'яті пристрою.</string>
+    <string name="delete_track_confirm_multi">Обрані файли (%1$d шт.) будуть назавжди видалені з пам\'яті пристрою.</string>
+    <string name="delete_playlist_title">Видалити плейліст?</string>
+    <string name="delete_playlist_confirm">Плейліст «%1$s» буде видалено з вашої бібліотеки.</string>
     <string name="create_new_playlist">Створити новий плейліст</string>
     <string name="new_playlist_hint">Назва нового плейліста…</string>
     <string name="btn_create">Створити</string>
@@ -160,14 +173,14 @@
     <!-- External & Curated Playlists -->
     <string name="header_curated_playlists">Добірки та плейлисти</string>
     <string name="header_genres">Жанри та настрої</string>
-    <string name="playlist_import_btn">YouTube / SoundCloud плейлісти</string>
-    <string name="playlist_import_title">Плейлисти сервісів</string>
-    <string name="playlist_search_hint">Пошук або URL (youtube.com/playlist?list=… чи soundcloud.com/…)</string>
+    <string name="playlist_import_btn">YouTube плейлісти</string>
+    <string name="playlist_import_title">YouTube плейлисти</string>
+    <string name="playlist_search_hint">Пошук плейлистів або посилання YouTube (list=…)</string>
     <string name="playlist_open_url_btn">Відкрити</string>
     <string name="playlist_save_to_library">Зберегти до моїх</string>
     <string name="playlist_saved_toast">Плейлист «%1$s» збережено</string>
     <string name="playlist_loading_tracks">Завантаження треків плейлиста…</string>
-    <string name="playlist_empty_results">Введіть назву плейлиста або вставте посилання YouTube / SoundCloud.</string>
+    <string name="playlist_empty_results">Шукайте за назвою, обирайте тему або вставте посилання YouTube.</string>
     <string name="playlist_detected_banner">Знайдено плейлист (%1$s) — відкрити треки</string>
     <string name="playlist_source_all">Усі</string>
     <string name="playlist_source_youtube">YouTube</string>

@@ -42,7 +42,7 @@ object TrackSourceResolver {
             else -> return null
         }
 
-        val externalId = if (trimmedId.contains('_')) {
+        val externalId = if (prefix in ALLOWED_SOURCES && trimmedId.contains('_')) {
             trimmedId.substringAfter('_').trim()
         } else {
             trimmedId

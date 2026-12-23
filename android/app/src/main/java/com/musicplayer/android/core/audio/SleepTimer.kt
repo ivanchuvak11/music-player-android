@@ -21,8 +21,8 @@ import kotlinx.coroutines.launch
  */
 object SleepTimer {
 
-    private val timerSupervisor = kotlinx.coroutines.SupervisorJob()
-    private val scope = CoroutineScope(Dispatchers.Main.immediate + timerSupervisor)
+    private var timerSupervisor = kotlinx.coroutines.SupervisorJob()
+    private var scope = CoroutineScope(Dispatchers.Main.immediate + timerSupervisor)
     private var timerJob: Job? = null
 
     private val _remainingSeconds = MutableStateFlow(0L)
@@ -31,7 +31,20 @@ object SleepTimer {
     private val _isActive = MutableStateFlow(false)
     val isActive: StateFlow<Boolean> = _isActive.asStateFlow()
 
+    @Synchronized
+    private fun ensureScope(): CoroutineScope {
+        if (!timerSupervisor.isActive) {
+            timerSupervisor = kotlinx.coroutines.SupervisorJob()
+            scope = CoroutineScope(Dispatchers.Main.immediate + timerSupervisor)
+        }
+        return scope
+    }
+
     fun start(durationMinutes: Int, onFinish: () -> Unit) {
+        if (durationMinutes <= 0) {
+            cancel()
+            return
+        }
         cancel()
         val totalMs = durationMinutes.toLong() * 60L * 1000L
         // Record the absolute wall-clock deadline using elapsedRealtime (not affected by clock changes)
@@ -40,7 +53,7 @@ object SleepTimer {
         _remainingSeconds.value = durationMinutes.toLong() * 60L
         _isActive.value = true
 
-        timerJob = scope.launch {
+        timerJob = ensureScope().launch {
             while (isActive) {
                 val remainingMs = endElapsedMs - SystemClock.elapsedRealtime()
                 if (remainingMs <= 0L) break
@@ -50,7 +63,7 @@ object SleepTimer {
             }
             _isActive.value = false
             _remainingSeconds.value = 0L
-            if (isActive) onFinish()
+            if (isActive) runCatching { onFinish() }
         }
     }
 

@@ -51,18 +51,36 @@ class LocalAudioScanner(private val context: Context) {
 
     suspend fun getLocalAudioTracks(minDurationMs: Long = 20_000L): List<AudioTrack> = withContext(Dispatchers.IO) {
         val tracks = mutableListOf<AudioTrack>()
-        val projection = arrayOf(
+        val projectionList = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DATA,
-            MediaStore.Audio.Media.DISPLAY_NAME
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.SIZE
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projectionList.add(MediaStore.Audio.Media.IS_PENDING)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            projectionList.add(MediaStore.Audio.Media.IS_TRASHED)
+        }
+        val projection = projectionList.toTypedArray()
 
-        // Broader selection to catch downloaded tracks that might not have IS_MUSIC set immediately
-        val selection = "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%') AND ${MediaStore.Audio.Media.DURATION} >= ?"
+        // Broader selection to catch downloaded tracks that might not have IS_MUSIC set immediately,
+        // while excluding 0-byte, half-downloaded (pending), and trashed files.
+        val selectionBuilder = StringBuilder(
+            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%') AND ${MediaStore.Audio.Media.DURATION} >= ? AND ${MediaStore.Audio.Media.SIZE} > 0"
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            selectionBuilder.append(" AND ${MediaStore.Audio.Media.IS_PENDING} = 0")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            selectionBuilder.append(" AND ${MediaStore.Audio.Media.IS_TRASHED} = 0")
+        }
+        val selection = selectionBuilder.toString()
         val selectionArgs = arrayOf(minDurationMs.toString())
         val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
 
@@ -81,6 +99,8 @@ class LocalAudioScanner(private val context: Context) {
                 val albumIdColumn = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
                 val dataColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
                 val nameColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val sizeColumn = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val seenExactCopies = HashSet<String>()
 
                 val artworkUriBase = Uri.parse("content://media/external/audio/albumart")
 
@@ -89,17 +109,8 @@ class LocalAudioScanner(private val context: Context) {
                     val displayName = if (nameColumn != -1) cursor.getString(nameColumn)?.lowercase().orEmpty() else ""
                     val checkString = filePath.ifBlank { displayName }
 
-                    // Ignore voice messages of any length from messengers or voice recorders
-                    val isMessengerOrVoiceNote = checkString.contains("telegram") ||
-                        checkString.contains("whatsapp") ||
-                        checkString.contains("viber") ||
-                        checkString.contains("voice") ||
-                        checkString.contains("record") ||
-                        checkString.contains("notifications") ||
-                        checkString.contains("ringtones") ||
-                        checkString.contains("alarms")
-
-                    if (isMessengerOrVoiceNote) {
+                    // Ignore voice messages from messengers, recorders, and system audio folders
+                    if (isVoiceNoteOrSystemAudio(filePath, displayName)) {
                         continue
                     }
 
@@ -111,6 +122,7 @@ class LocalAudioScanner(private val context: Context) {
                         checkString.endsWith(".wav") ||
                         checkString.endsWith(".ogg") ||
                         checkString.endsWith(".opus") ||
+                        checkString.endsWith(".webm") ||
                         checkString.endsWith(".wma") ||
                         checkString.isBlank() // If neither DATA nor DISPLAY_NAME is readable, pass through
 
@@ -123,6 +135,12 @@ class LocalAudioScanner(private val context: Context) {
                     val artist = if (artistColumn != -1) cursor.getString(artistColumn) ?: "Unknown" else "Unknown"
                     val duration = if (durationColumn != -1) cursor.getLong(durationColumn) else 0L
                     val albumId = if (albumIdColumn != -1) cursor.getLong(albumIdColumn) else -1L
+                    val fileSize = if (sizeColumn != -1) cursor.getLong(sizeColumn) else -1L
+
+                    val exactKey = buildExactLocalCopyKey(title, duration, fileSize)
+                    if (exactKey != null && !seenExactCopies.add(exactKey)) {
+                        continue
+                    }
 
                     val contentUri = ContentUris.withAppendedId(
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -161,5 +179,48 @@ class LocalAudioScanner(private val context: Context) {
         }
 
         tracks
+    }
+
+    companion object {
+        internal fun isVoiceNoteOrSystemAudio(filePath: String, displayName: String): Boolean {
+            val path = filePath.replace('\\', '/').lowercase()
+            val name = displayName.lowercase()
+
+            val systemFolders = listOf(
+                "/notifications/",
+                "/ringtones/",
+                "/alarms/",
+                "/media/audio/ui/"
+            )
+            if (systemFolders.any { path.contains(it) }) return true
+
+            val voiceFolders = listOf(
+                "/whatsapp voice notes/",
+                "/viber voice/",
+                "/recordings/",
+                "/call recordings/",
+                "/sound_recorder/",
+                "/soundrecorder/",
+                "/voice recorder/",
+                "/voicerecorder/"
+            )
+            if (voiceFolders.any { path.contains(it) }) return true
+
+            if (path.contains("/telegram/telegram audio/") &&
+                (name.startsWith("audio_") || name.endsWith(".ogg") || name.endsWith(".opus"))
+            ) {
+                return true
+            }
+
+            return name.startsWith("ptt-") ||
+                name.startsWith("voice_") ||
+                (name.startsWith("call_") && name.contains("record"))
+        }
+
+        internal fun buildExactLocalCopyKey(title: String, durationMs: Long, sizeBytes: Long): String? {
+            val normalizedTitle = title.trim().lowercase()
+            if (normalizedTitle.isBlank() || durationMs <= 0L || sizeBytes <= 0L) return null
+            return "$normalizedTitle|$durationMs|$sizeBytes"
+        }
     }
 }

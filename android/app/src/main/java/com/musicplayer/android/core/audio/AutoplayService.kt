@@ -23,6 +23,10 @@ object AutoplayService {
     private const val TAG = "AutoplayService"
     private val contextualSimilarCache = java.util.concurrent.ConcurrentHashMap<String, List<AudioTrack>>()
 
+    fun clearCache() {
+        contextualSimilarCache.clear()
+    }
+
     /**
      * Extracts clean artist and title by removing noisy video suffixes, features, and bracketed tags.
      */
@@ -52,6 +56,70 @@ object AutoplayService {
         if (cleanTitle.isBlank()) cleanTitle = track.title
 
         return cleanArtist to cleanTitle
+    }
+
+    /**
+     * Normalized track title key used to prevent re-playing the same song across different sources (e.g. local vs YouTube).
+     */
+    fun buildTitleKey(title: String): String {
+        val noiseRegex = Regex("""\s*[\(\[\{]?(?:official\s*(?:video|audio|music\s*video|clip)?|lyric\s*video|lyrics|hd|4k|hq|visualizer|remastered|extended|mix)[\)\]\}]?""", RegexOption.IGNORE_CASE)
+        val featRegex = Regex("""\s*(?:feat\.|ft\.|featuring).*""", RegexOption.IGNORE_CASE)
+        var clean = title
+            .replace(noiseRegex, "")
+            .replace(featRegex, "")
+            .trim()
+        if (clean.contains(" - ")) {
+            val parts = clean.split(" - ", limit = 2)
+            if (parts.size == 2 && parts[1].isNotBlank()) {
+                clean = parts[1].trim()
+            }
+        }
+        return clean.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    }
+
+    /**
+     * Canonical normalized artist|title signature for cross-source deduplication in Autoplay.
+     */
+    fun buildTrackSignature(artist: String, title: String): String {
+        val cleanTitleKey = buildTitleKey(title)
+        val cleanArtistKey = artist
+            .replace(Regex("""\s*-\s*Topic""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*(?:feat\.|ft\.|featuring).*""", RegexOption.IGNORE_CASE), "")
+            .removePrefix("YouTube")
+            .lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+            .trim()
+        return if (cleanTitleKey.isBlank()) "" else "$cleanArtistKey|$cleanTitleKey"
+    }
+
+    /**
+     * Pure filtering helper for Autoplay candidates: removes duplicates by ID,
+     * normalized artist|title signature, and matching normalized title of the seed track.
+     */
+    internal fun filterAutoplayCandidates(
+        candidates: List<AudioTrack>,
+        seedTrack: AudioTrack,
+        existingIds: Set<String>,
+        excludedSignatures: Set<String>
+    ): List<AudioTrack> {
+        val seedCleanId = seedTrack.id.removePrefix("youtube_").removePrefix("soundcloud_")
+        val seedTitleKey = buildTitleKey(seedTrack.title)
+        val seenSignatures = excludedSignatures.toMutableSet()
+        val seenIds = existingIds.toMutableSet()
+        val out = mutableListOf<AudioTrack>()
+        for (cand in candidates) {
+            if (!UnplayableTrackRegistry.isTrackDisplayable(cand)) continue
+            val candCleanId = cand.id.removePrefix("youtube_").removePrefix("soundcloud_")
+            if (cand.id in seenIds || candCleanId in seenIds || candCleanId == seedCleanId) continue
+            val candTitleKey = buildTitleKey(cand.title)
+            if (seedTitleKey.isNotBlank() && candTitleKey == seedTitleKey) continue
+            val sig = buildTrackSignature(cand.artist, cand.title)
+            if (sig.isNotBlank() && !seenSignatures.add(sig)) continue
+            seenIds.add(cand.id)
+            seenIds.add(candCleanId)
+            out.add(cand)
+        }
+        return out
     }
 
     /**
@@ -145,12 +213,14 @@ object AutoplayService {
 
         // Filter YouTube results
         val filteredYt = ytResults
+            .filter { UnplayableTrackRegistry.isTrackDisplayable(it) }
             .filterNot { it.id == seedTrack.id || it.id in existingIds || it.id.removePrefix("youtube_") == seedCleanId }
             .filterNot { it.title.trim().lowercase() == normalizedSeedTitle }
             .distinctBy { it.id }
 
         // Filter SoundCloud results
         val filteredSc = scResults
+            .filter { UnplayableTrackRegistry.isTrackDisplayable(it) }
             .filterNot { it.id == seedTrack.id || it.id in existingIds || it.id.removePrefix("soundcloud_") == seedCleanId }
             .filterNot { it.title.trim().lowercase() == normalizedSeedTitle }
             .distinctBy { it.id }
@@ -201,9 +271,15 @@ object AutoplayService {
     suspend fun fetchSimilarTracks(
         currentTrack: AudioTrack,
         existingIds: Set<String>,
-        limit: Int = 15
+        limit: Int = 15,
+        excludedSignatures: Set<String> = emptySet()
     ): List<AudioTrack> = withContext(Dispatchers.IO) {
         val backendBase = ServerConfig.DEFAULT_BASE_URL
+        val allExcludedSignatures = if (excludedSignatures.isEmpty()) {
+            setOfNotNull(buildTrackSignature(currentTrack.artist, currentTrack.title).takeIf { it.isNotBlank() })
+        } else {
+            excludedSignatures
+        }
 
         val videoId = if (currentTrack.id.startsWith("youtube_")) {
             currentTrack.id.removePrefix("youtube_")
@@ -215,29 +291,40 @@ object AutoplayService {
             }
         }
 
+        val collected = mutableListOf<AudioTrack>()
+        val fetchCount = (limit + existingIds.size + 10).coerceAtMost(45)
+
         if (!videoId.isNullOrBlank()) {
             Log.d(TAG, "Autoplay: fetching related for YouTube videoId=$videoId")
-            val related = YouTubeExtractorService.getRelatedTracks(videoId, limit + existingIds.size)
-            val filtered = related.filterNot { it.externalId in existingIds || "youtube_${it.externalId}" in existingIds }
-                .take(limit)
+            val related = YouTubeExtractorService.getRelatedTracks(videoId, fetchCount)
                 .map { AudioTrack.fromYouTube(it, backendBase) }
+            val filtered = filterAutoplayCandidates(related, currentTrack, existingIds, allExcludedSignatures)
             if (filtered.isNotEmpty()) {
                 Log.d(TAG, "Autoplay (related): got ${filtered.size} tracks")
-                return@withContext filtered
+                return@withContext filtered.take(limit)
             }
         }
 
         val searchQuery = buildSearchQuery(currentTrack)
         Log.d(TAG, "Autoplay: searching YouTube for \"$searchQuery\"")
-        val searched = YouTubeExtractorService.search(searchQuery, limit + existingIds.size)
-        val filtered = searched
-            .filterNot { it.externalId in existingIds || "youtube_${it.externalId}" in existingIds }
-            .filterNot { it.externalId == currentTrack.id.removePrefix("youtube_") }
-            .take(limit)
+        val searched = YouTubeExtractorService.search(searchQuery, fetchCount)
             .map { AudioTrack.fromYouTube(it, backendBase) }
+        collected.addAll(filterAutoplayCandidates(searched, currentTrack, existingIds, allExcludedSignatures))
 
-        Log.d(TAG, "Autoplay (search): got ${filtered.size} tracks for \"$searchQuery\"")
-        filtered
+        // If searching exact song title returned only duplicates/self, broaden to artist top songs
+        if (collected.isEmpty()) {
+            val (cleanArtist, _) = extractCleanMetadata(currentTrack)
+            if (cleanArtist.isNotBlank() && !cleanArtist.equals("Music", ignoreCase = true)) {
+                val artistQuery = "$cleanArtist top songs"
+                Log.d(TAG, "Autoplay fallback: searching YouTube for \"$artistQuery\"")
+                val byArtist = YouTubeExtractorService.search(artistQuery, fetchCount)
+                    .map { AudioTrack.fromYouTube(it, backendBase) }
+                collected.addAll(filterAutoplayCandidates(byArtist, currentTrack, existingIds, allExcludedSignatures))
+            }
+        }
+
+        Log.d(TAG, "Autoplay (search): got ${collected.size} tracks for \"$searchQuery\"")
+        collected.take(limit)
     }
 
     private fun buildSearchQuery(track: AudioTrack): String {

@@ -102,8 +102,8 @@ abstract class AppDatabase : RoomDatabase() {
             db.execSQL("DROP TABLE IF EXISTS cached_tracks")
             db.execSQL("DROP TABLE IF EXISTS favorite_tracks")
             db.execSQL("DROP TABLE IF EXISTS play_history")
-            db.execSQL("DROP TABLE IF EXISTS local_playlists")
             db.execSQL("DROP TABLE IF EXISTS playlist_tracks")
+            db.execSQL("DROP TABLE IF EXISTS local_playlists")
 
             db.execSQL("""
                 CREATE TABLE cached_tracks (
@@ -187,21 +187,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private fun ensureSchema7Indexes(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_cached_tracks_cachedAtTimestamp ON cached_tracks(cachedAtTimestamp)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_favorite_tracks_favoritedAtTimestamp ON favorite_tracks(favoritedAtTimestamp)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_play_history_trackId ON play_history(trackId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_play_history_playedAtTimestamp ON play_history(playedAtTimestamp)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_tracks_playlistId ON playlist_tracks(playlistId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_tracks_trackId ON playlist_tracks(trackId)")
+        }
+
         private val MIGRATION_5_7 = object : Migration(5, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                createFullSchema7(db)
+                MIGRATION_5_6.migrate(db)
+                ensureSchema7Indexes(db)
             }
         }
 
         private val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                createFullSchema7(db)
+                ensureSchema7Indexes(db)
             }
         }
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
+                INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "music_player_db"
@@ -232,8 +242,7 @@ abstract class AppDatabase : RoomDatabase() {
                         }
                     })
                     .build()
-                INSTANCE = instance
-                instance
+                    .also { INSTANCE = it }
             }
         }
     }
