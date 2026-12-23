@@ -92,7 +92,7 @@ object UnplayableTrackRegistry {
 
     fun markUnplayable(trackId: String?, context: Context? = null) {
         val key = trackId?.let { canonicalKey(it) }?.takeIf { it.isNotBlank() } ?: return
-        if (key.startsWith("local_") || key.startsWith("radio_")) return
+        if (key.startsWith("radio_")) return
 
         val now = System.currentTimeMillis()
         entries[key] = now

@@ -487,6 +487,9 @@ class MainPlayerViewModel(
         viewModelScope.launch {
             com.musicplayer.android.core.audio.UnplayableTrackRegistry.unplayableIds.collect { blocked ->
                 if (blocked.isEmpty()) return@collect
+                _localTracks.update { list ->
+                    list.filterNot { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isUnplayable(it.id) }
+                }
                 _trendingOnlineTracks.update { list ->
                     list.filterNot { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isUnplayable(it.id) }
                 }
@@ -500,7 +503,14 @@ class MainPlayerViewModel(
                     val filteredOnline = res.onlineResults.filterNot {
                         com.musicplayer.android.core.audio.UnplayableTrackRegistry.isUnplayable(it.id)
                     }
-                    if (filteredOnline.size == res.onlineResults.size) res else res.copy(onlineResults = filteredOnline)
+                    val filteredLocal = res.localTracks.filterNot {
+                        com.musicplayer.android.core.audio.UnplayableTrackRegistry.isUnplayable(it.id)
+                    }
+                    if (filteredOnline.size == res.onlineResults.size && filteredLocal.size == res.localTracks.size) {
+                        res
+                    } else {
+                        res.copy(onlineResults = filteredOnline, localTracks = filteredLocal)
+                    }
                 }
                 _openedPlaylistDetails.update { details ->
                     if (details == null) null else {
@@ -1766,11 +1776,13 @@ class MainPlayerViewModel(
                         db.cachedTrackDao().getDownloadedTracksSync().filter { it.hasValidDownloadedFile() }
                     }.getOrDefault(emptyList())
                 }
-                val enriched = scanned.map { local ->
-                    val (withCover, _) = com.musicplayer.android.core.audio.TrackDownloadManager
-                        .enrichLocalTrackWithCachedArtwork(local, cachedDownloaded)
-                    withCover
-                }
+                val enriched = scanned
+                    .filterNot { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isUnplayable(it.id) }
+                    .map { local ->
+                        val (withCover, _) = com.musicplayer.android.core.audio.TrackDownloadManager
+                            .enrichLocalTrackWithCachedArtwork(local, cachedDownloaded)
+                        withCover
+                    }
                 _localTracks.value = enriched
 
                 // Backfill missing offline covers for previously downloaded tracks in background

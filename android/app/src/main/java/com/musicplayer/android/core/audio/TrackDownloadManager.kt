@@ -676,8 +676,8 @@ object TrackDownloadManager {
 
         val entityTitle = entity.title.trim()
         val trackTitle = track.title.trim()
-        val entityArtist = entity.artist.trim()
-        val trackArtist = track.artist.trim()
+        val entityArtist = entity.artist.replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "").trim()
+        val trackArtist = track.artist.replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "").trim()
         val durationsCompatible = entity.durationMs <= 0L ||
             track.durationMs <= 0L ||
             kotlin.math.abs(entity.durationMs - track.durationMs) <= 2_500L

@@ -19,14 +19,14 @@ class UnplayableTrackRegistryTest {
     }
 
     @Test
-    fun markUnplayable_normalizesYouTubePrefixAndIgnoresLocalAndRadio() {
+    fun markUnplayable_normalizesYouTubePrefixAllowsLocalAndIgnoresRadio() {
         UnplayableTrackRegistry.markUnplayable("youtube_abc123")
         assertTrue(UnplayableTrackRegistry.isUnplayable("youtube_abc123"))
         assertTrue(UnplayableTrackRegistry.isUnplayable("abc123"))
 
         UnplayableTrackRegistry.markUnplayable("local_42")
         UnplayableTrackRegistry.markUnplayable("radio_hitfm")
-        assertFalse(UnplayableTrackRegistry.isUnplayable("local_42"))
+        assertTrue(UnplayableTrackRegistry.isUnplayable("local_42"))
         assertFalse(UnplayableTrackRegistry.isUnplayable("radio_hitfm"))
 
         UnplayableTrackRegistry.clearIfPlayable("youtube_abc123")
