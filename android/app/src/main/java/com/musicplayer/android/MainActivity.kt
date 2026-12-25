@@ -194,6 +194,26 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onStart() {
+        super.onStart()
+        try {
+            com.musicplayer.android.core.overlay.OverlayPillService.setAppInForeground(true)
+            // Запускаємо пігулку з видимої активності (дозволено для foreground-сервісу).
+            com.musicplayer.android.core.overlay.OverlayPillService.startIfEnabled(this)
+        } catch (t: Throwable) {
+            android.util.Log.e("MainActivity", "OverlayPillService onStart failed", t)
+        }
+    }
+
+    override fun onStop() {
+        try {
+            com.musicplayer.android.core.overlay.OverlayPillService.setAppInForeground(false)
+        } catch (t: Throwable) {
+            android.util.Log.e("MainActivity", "OverlayPillService onStop failed", t)
+        }
+        super.onStop()
+    }
 }
 
 @Composable

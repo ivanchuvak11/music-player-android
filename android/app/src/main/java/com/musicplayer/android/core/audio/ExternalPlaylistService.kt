@@ -435,6 +435,8 @@ object ExternalPlaylistService {
             YouTubeExtractorService.init()
             val streamInfo = StreamInfo.getInfo(ServiceList.SoundCloud, pageUrl)
             val audioStreams = streamInfo.audioStreams.orEmpty().filter { it.content.isNotBlank() }
+            // Only return progressive HTTP streams here because DefaultMediaSourceFactory selects
+            // ProgressiveMediaSource before ResolvingDataSource runs; HLS (.m3u8) falls back cleanly.
             val best = audioStreams
                 .filter {
                     it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&

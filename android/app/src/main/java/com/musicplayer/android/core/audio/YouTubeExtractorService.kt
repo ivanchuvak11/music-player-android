@@ -195,9 +195,16 @@ object YouTubeExtractorService {
                 return null
             }
 
-            // Pick highest bitrate direct URL audio stream
+            // Pick highest bitrate direct progressive HTTP audio stream first so
+            // ProgressiveMediaSource never receives an HLS/DASH manifest.
             val validStreams = audioStreams.filter { it.isUrl && !it.content.isNullOrBlank() }
-            val bestAudio = validStreams.maxByOrNull { it.bitrate } ?: validStreams.firstOrNull()
+            val progressiveStreams = validStreams.filter {
+                it.deliveryMethod == org.schabi.newpipe.extractor.stream.DeliveryMethod.PROGRESSIVE_HTTP &&
+                    !it.content.contains(".m3u8", ignoreCase = true)
+            }
+            val bestAudio = progressiveStreams.maxByOrNull { it.bitrate }
+                ?: validStreams.maxByOrNull { it.bitrate }
+                ?: validStreams.firstOrNull()
             val streamUrl = bestAudio?.content
 
             if (bestAudio != null && !streamUrl.isNullOrBlank()) {
@@ -230,10 +237,10 @@ object YouTubeExtractorService {
      * Prioritizes YouTube Music songs (music_songs filter) for pristine studio track results,
      * cleans out podcasts/long compilations (>20min), and falls back to videos if needed.
      */
-    suspend fun search(query: String, limit: Int = 20): List<YouTubeTrackDto> = withContext(Dispatchers.IO) {
+    suspend fun search(query: String, limit: Int = 20, allowLongDuration: Boolean = false): List<YouTubeTrackDto> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
         val normalizedQuery = query.trim().lowercase()
-        val cacheKey = "${normalizedQuery}_$limit"
+        val cacheKey = "${normalizedQuery}_${limit}_${allowLongDuration}"
         val now = System.currentTimeMillis()
 
         // 0ms instant cache hit on backspace, tab switch, or repeated queries
@@ -258,7 +265,7 @@ object YouTubeExtractorService {
                         if (!UnplayableTrackRegistry.isPlayableStreamItem(item)) continue
                         val durationSec = item.duration
                         // Filter out podcasts, 1-hour albums, or 15-second junk clips (songs are 15s to 20min)
-                        if (durationSec > 1200L || durationSec < 15L) continue
+                        if ((!allowLongDuration && durationSec > 1200L) || durationSec < 15L) continue
 
                         val id = try {
                             service.streamLHFactory.getId(item.url)
@@ -381,6 +388,24 @@ object YouTubeExtractorService {
             Log.e(TAG, "Search failed for '$query': ${e.message}", e)
             emptyList()
         }
+    }
+
+    suspend fun searchForFallback(title: String, artist: String, limit: Int = 5): List<YouTubeTrackDto> {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        val primaryQuery = "$cleanArtist $cleanTitle".trim()
+        if (primaryQuery.isNotBlank()) {
+            val results = search(primaryQuery, limit = limit, allowLongDuration = true)
+            if (results.isNotEmpty()) return results
+        }
+        val strippedTitle = cleanTitle
+            .replace(Regex("[|\\[\\]()]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (strippedTitle.isNotBlank() && !strippedTitle.equals(primaryQuery, ignoreCase = true)) {
+            return search(strippedTitle, limit = limit, allowLongDuration = true)
+        }
+        return emptyList()
     }
 
     /**

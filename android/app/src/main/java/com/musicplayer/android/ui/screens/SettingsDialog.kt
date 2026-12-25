@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.musicplayer.android.R
+import com.musicplayer.android.core.overlay.OverlayPillService
 import com.musicplayer.android.core.viewmodel.MainPlayerViewModel
 import com.musicplayer.android.ui.components.rememberTactilePressScale
 import com.musicplayer.android.ui.theme.DarkRefTheme
@@ -70,6 +71,11 @@ fun SettingsDialog(
     var isClearingCache by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(false) }
     var serverCopied by remember { mutableStateOf(false) }
+    var overlayEnabled by remember {
+        mutableStateOf(
+            OverlayPillService.isEnabled(context) && OverlayPillService.canDrawOverlays(context)
+        )
+    }
 
     LaunchedEffect(Unit) {
         visible = true
@@ -176,6 +182,58 @@ fun SettingsDialog(
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
+
+                // Floating Overlay Pill Card
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(DarkRefTheme.SurfaceCard)
+                        .border(1.dp, DarkRefTheme.HairlineBorder, RoundedCornerShape(18.dp))
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Острівець",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DarkRefTheme.TextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "Міні-плеєр поверх інших додатків, коли цей закрито",
+                            fontSize = 12.sp,
+                            color = DarkRefTheme.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = overlayEnabled,
+                        onCheckedChange = { wanted ->
+                            if (wanted) {
+                                if (OverlayPillService.canDrawOverlays(context)) {
+                                    OverlayPillService.setEnabled(context, true)
+                                    OverlayPillService.startIfEnabled(context)
+                                    overlayEnabled = true
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Дозволь «Показувати поверх інших додатків» і повернись сюди",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    context.startActivity(OverlayPillService.permissionIntent(context))
+                                }
+                            } else {
+                                OverlayPillService.setEnabled(context, false)
+                                OverlayPillService.stop(context)
+                                overlayEnabled = false
+                            }
+                        }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Sleep Timer Card
                 Column(

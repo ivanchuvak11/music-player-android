@@ -102,7 +102,7 @@ object AudioCacheManager {
     fun buildCacheDataSourceFactory(context: Context): DataSource.Factory {
         val appContext = context.applicationContext
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36")
+            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15000)
             .setReadTimeoutMs(15000)
@@ -165,6 +165,26 @@ object AudioCacheManager {
             }
         } catch (e: Exception) {
             e.printStackTrace()
+        }
+    }
+
+    @Synchronized
+    fun evictKey(context: Context, key: String) {
+        if (key.isBlank()) return
+        runCatching {
+            val cache = getCache(context.applicationContext)
+            cache.removeResource(key)
+        }
+    }
+
+    @Synchronized
+    fun evictSoundCloudPoisonedCache(context: Context) {
+        runCatching {
+            val cache = getCache(context.applicationContext)
+            val scKeys = cache.keys.filter { it.startsWith("soundcloud_") }
+            for (key in scKeys) {
+                runCatching { cache.removeResource(key) }
+            }
         }
     }
 

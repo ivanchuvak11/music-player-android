@@ -49,6 +49,9 @@
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 
+# Floating Overlay Pill
+-keep class com.musicplayer.android.core.overlay.** { *; }
+
 # NewPipeExtractor & Mozilla Rhino
 -keep class org.mozilla.javascript.** { *; }
 -keep class org.mozilla.classfile.ClassFileWriter
