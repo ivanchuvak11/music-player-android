@@ -55,6 +55,7 @@ class PlayerControllerImpl(
     private var progressJob: Job? = null
     private var fadeJob: Job? = null
     private var retryJob: Job? = null
+    private var deferredErrorJob: Job? = null
     private var connectRetryJob: Job? = null
     private var connectRetryAttempts = 0
     private var pendingShuffleMode: Boolean? = null
@@ -189,6 +190,10 @@ class PlayerControllerImpl(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 updateState()
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
+                    deferredErrorJob?.cancel()
+                    deferredErrorJob = null
+                }
                 if (playbackState == Player.STATE_READY) {
                     UnplayableTrackRegistry.clearIfPlayable(mediaController?.currentMediaItem?.mediaId, context)
                     consecutiveErrors = 0
@@ -224,6 +229,8 @@ class PlayerControllerImpl(
                 consecutiveErrors = 0
                 retryJob?.cancel()
                 retryJob = null
+                deferredErrorJob?.cancel()
+                deferredErrorJob = null
                 _playbackState.value = _playbackState.value.copy(errorMessage = null)
                 updateState()
 
@@ -251,20 +258,17 @@ class PlayerControllerImpl(
 
             override fun onPlayerError(error: PlaybackException) {
                 val isRealDeviceOffline = !connectivityObserver.isCurrentlyConnected()
-
-                val message = if (isRealDeviceOffline) {
-                    "Немає підключення до мережі. Ви можете слухати збережені пісні та музику з пам'яті пристрою офлайн."
-                } else {
-                    "Не вдалося завантажити цей трек: ${error.localizedMessage ?: "джерело недоступне"}"
-                }
-
-                _playbackState.value = _playbackState.value.copy(
-                    errorMessage = message,
-                    isBuffering = false,
-                    isPlaying = false
-                )
+                val failingTrack = _playbackState.value.currentTrack
+                val detailReason = buildReadablePlaybackError(error)
 
                 if (isRealDeviceOffline) {
+                    deferredErrorJob?.cancel()
+                    deferredErrorJob = null
+                    _playbackState.value = _playbackState.value.copy(
+                        errorMessage = "Немає підключення до мережі. Ви можете слухати збережені пісні та музику з пам'яті пристрою офлайн.",
+                        isBuffering = false,
+                        isPlaying = false
+                    )
                     pendingNetworkRecovery = true
                     retryJob?.cancel()
                     retryJob = null
@@ -273,15 +277,81 @@ class PlayerControllerImpl(
 
                 pendingNetworkRecovery = false
 
+                // SoundCloud tracks may fail HLS first (e.g. encrypted SAMPLE-AES) and seamlessly
+                // switch to YouTube in MusicPlayerService. Defer UI error & 24h ban briefly so
+                // successful fallback never flashes an error or hides a playable track.
+                val isSoundCloudTrack = failingTrack?.id?.startsWith("soundcloud_") == true
+                if (isSoundCloudTrack) {
+                    deferredErrorJob?.cancel()
+                    deferredErrorJob = scope.launch {
+                        delay(3500L)
+                        val activeController = mediaController ?: return@launch
+                        if (activeController.isPlaying ||
+                            activeController.playbackState == Player.STATE_BUFFERING ||
+                            activeController.playbackState == Player.STATE_READY
+                        ) {
+                            return@launch
+                        }
+                        _playbackState.value = _playbackState.value.copy(
+                            errorMessage = detailReason,
+                            isBuffering = false,
+                            isPlaying = false
+                        )
+                        val isNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                        if (!isNetworkError && !isExpiredStreamPlaybackError(error) && failingTrack != null && !failingTrack.isLiveStream) {
+                            UnplayableTrackRegistry.markUnplayable(failingTrack.id, context)
+                        }
+                        scheduleAutoSkip(error)
+                    }
+                    return
+                }
+
+                _playbackState.value = _playbackState.value.copy(
+                    errorMessage = detailReason,
+                    isBuffering = false,
+                    isPlaying = false
+                )
+
                 val isNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
                 if (!isNetworkError && !isExpiredStreamPlaybackError(error)) {
-                    val failingTrack = _playbackState.value.currentTrack
                     if (failingTrack != null && !failingTrack.isLiveStream) {
                         UnplayableTrackRegistry.markUnplayable(failingTrack.id, context)
                     }
                 }
 
+                scheduleAutoSkip(error)
+            }
+
+            private fun buildReadablePlaybackError(error: PlaybackException): String {
+                var cause: Throwable? = error
+                var depth = 0
+                while (cause != null && depth < 12) {
+                    if (cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                        val code = cause.responseCode
+                        return when (code) {
+                            403, 410 -> "Не вдалося завантажити трек: посилання застаріло (HTTP $code)"
+                            404 -> "Не вдалося завантажити трек: не знайдено або заблоковано (HTTP 404)"
+                            429 -> "Забагато запитів до сервера (HTTP 429)"
+                            else -> "Не вдалося завантажити трек (HTTP $code)"
+                        }
+                    }
+                    cause = cause.cause
+                    depth++
+                }
+                return when (error.errorCode) {
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ->
+                        "Трек недоступний (DRM або непідтримуваний формат)"
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                        "Таймаут з'єднання під час завантаження треку"
+                    else -> "Не вдалося завантажити цей трек: ${error.localizedMessage ?: "джерело недоступне"}"
+                }
+            }
+
+            private fun scheduleAutoSkip(error: PlaybackException) {
                 // Auto-skip to next playable track in queue when a stream fails online, up to maxConsecutiveErrors
                 val controller = mediaController
                 if (controller != null && controller.hasNextMediaItem()) {
@@ -373,9 +443,14 @@ class PlayerControllerImpl(
         fadeJob?.cancel()
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         consecutiveErrors = 0
         pendingNetworkRecovery = false
         _playbackState.value = _playbackState.value.copy(isPlaying = true, errorMessage = null)
+        if (controller.playbackState == Player.STATE_IDLE && controller.mediaItemCount > 0) {
+            controller.prepare()
+        }
         controller.play()
         updateState()
     }
@@ -474,8 +549,11 @@ class PlayerControllerImpl(
                 updateState()
                 return
             }
-            // Same track and queue already loaded: toggle play/pause instead of rewinding to 0ms
-            if (controller.isPlaying) {
+            // If player is in STATE_IDLE (e.g. after Source error), re-prepare instead of doing nothing
+            if (controller.playbackState == Player.STATE_IDLE) {
+                controller.prepare()
+                controller.play()
+            } else if (controller.isPlaying) {
                 pause()
             } else {
                 play()
@@ -522,9 +600,11 @@ class PlayerControllerImpl(
                         (controller.currentMediaItemIndex == existingIndex || areTrackIdsEqual(currentMediaItem.mediaId, track.id))
 
                 if (isCurrentlyActive && pos == 0L) {
-                    // Track is already loaded as current track and no explicit seek requested:
-                    // Toggle play/pause instead of seeking to 0ms and restarting from beginning!
-                    if (controller.isPlaying) {
+                    // If player is in STATE_IDLE (e.g. after Source error), re-prepare instead of doing nothing
+                    if (controller.playbackState == Player.STATE_IDLE) {
+                        controller.prepare()
+                        controller.play()
+                    } else if (controller.isPlaying) {
                         pause()
                     } else {
                         play()

@@ -90,10 +90,10 @@ public class SoundCloudService
 
         trackId = trackId.Trim();
 
-        // Retrieve or resolve direct audio stream URL with 4h cache
+        // Retrieve or resolve direct audio stream URL with 30m cache (CDN signatures expire in ~2h)
         var streamUrl = await _cache.GetOrCreateAsync<string?>(
             $"soundcloud:stream:{trackId}",
-            TimeSpan.FromHours(4),
+            TimeSpan.FromMinutes(30),
             () => ResolveStreamUrlAsync(trackId, cancellationToken),
             cancellationToken);
 
@@ -253,6 +253,7 @@ public class SoundCloudService
         }
 
         string? progressiveUrl = null;
+        string? unencryptedHlsUrl = null;
         string? fallbackUrl = null;
 
         foreach (var transcoding in transcodings.EnumerateArray())
@@ -264,18 +265,29 @@ public class SoundCloudService
             if (string.IsNullOrWhiteSpace(transUrl))
                 continue;
 
-            if (transcoding.TryGetProperty("format", out var format) &&
-                format.TryGetProperty("protocol", out var protocolProp) &&
-                string.Equals(protocolProp.GetString(), "progressive", StringComparison.OrdinalIgnoreCase))
+            var protocol = transcoding.TryGetProperty("format", out var format) &&
+                           format.TryGetProperty("protocol", out var protocolProp)
+                ? protocolProp.GetString() ?? string.Empty
+                : string.Empty;
+
+            var isEncrypted = protocol.Contains("encrypted", StringComparison.OrdinalIgnoreCase) ||
+                              transUrl.Contains("encrypted", StringComparison.OrdinalIgnoreCase);
+
+            if (!isEncrypted && string.Equals(protocol, "progressive", StringComparison.OrdinalIgnoreCase))
             {
                 progressiveUrl = transUrl;
                 break;
             }
 
+            if (!isEncrypted && protocol.Contains("hls", StringComparison.OrdinalIgnoreCase))
+            {
+                unencryptedHlsUrl ??= transUrl;
+            }
+
             fallbackUrl ??= transUrl;
         }
 
-        var targetUrl = progressiveUrl ?? fallbackUrl;
+        var targetUrl = progressiveUrl ?? unencryptedHlsUrl ?? fallbackUrl;
         if (string.IsNullOrWhiteSpace(targetUrl))
             return null;
 
@@ -301,6 +313,18 @@ public class SoundCloudService
 
         if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(title))
             return null;
+
+        if (track.TryGetProperty("streamable", out var streamableProp) &&
+            streamableProp.ValueKind == JsonValueKind.False)
+        {
+            return null;
+        }
+
+        var policy = GetNullableString(track, "policy");
+        if (string.Equals(policy, "BLOCK", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
 
         var artist = string.Empty;
         var avatarUrl = (string?)null;

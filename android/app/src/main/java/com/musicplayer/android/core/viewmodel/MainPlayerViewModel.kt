@@ -443,6 +443,18 @@ class MainPlayerViewModel(
     private val homeSimilarCache = java.util.concurrent.ConcurrentHashMap<String, List<AudioTrack>>()
     // ──────────────────────────────────────────────────────────────────────────
 
+    // ─── Similar Tracks for Any Song (Song Radio / Схожі треки) ────────────────
+    private val _similarTracks = MutableStateFlow<List<AudioTrack>>(emptyList())
+    val similarTracks: StateFlow<List<AudioTrack>> = _similarTracks.asStateFlow()
+
+    private val _isLoadingSimilarTracks = MutableStateFlow(false)
+    val isLoadingSimilarTracks: StateFlow<Boolean> = _isLoadingSimilarTracks.asStateFlow()
+
+    private val _selectedSimilarSeedTrack = MutableStateFlow<AudioTrack?>(null)
+    val selectedSimilarSeedTrack: StateFlow<AudioTrack?> = _selectedSimilarSeedTrack.asStateFlow()
+
+    private var similarTracksJob: Job? = null
+
     init {
         com.musicplayer.android.core.audio.MusicPlayerService.isUiAutoplayObserverActive = true
         // Bind SessionManager for automatic JWT refresh and wire 401 expiry fallback
@@ -915,18 +927,6 @@ class MainPlayerViewModel(
             }
         }
     }
-
-    // ─── Similar Tracks for Any Song (Song Radio / Схожі треки) ────────────────
-    private val _similarTracks = MutableStateFlow<List<AudioTrack>>(emptyList())
-    val similarTracks: StateFlow<List<AudioTrack>> = _similarTracks.asStateFlow()
-
-    private val _isLoadingSimilarTracks = MutableStateFlow(false)
-    val isLoadingSimilarTracks: StateFlow<Boolean> = _isLoadingSimilarTracks.asStateFlow()
-
-    private val _selectedSimilarSeedTrack = MutableStateFlow<AudioTrack?>(null)
-    val selectedSimilarSeedTrack: StateFlow<AudioTrack?> = _selectedSimilarSeedTrack.asStateFlow()
-
-    private var similarTracksJob: Job? = null
 
     /**
      * Loads a list of similar tracks for the given seed track to display in UI.

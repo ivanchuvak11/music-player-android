@@ -32,9 +32,9 @@ data class UnifiedTrack(
     fun toAudioTrack(backendBaseUrl: String = ServerConfig.DEFAULT_BASE_URL): AudioTrack {
         val resolvedStreamUrl = resolveStreamUrl(backendBaseUrl)
         val isLocalTrack = source == TrackSource.LOCAL ||
-            resolvedStreamUrl.startsWith("/") ||
-            resolvedStreamUrl.startsWith("file://") ||
-            resolvedStreamUrl.startsWith("content://")
+            resolvedStreamUrl.startsWith("file://", ignoreCase = true) ||
+            resolvedStreamUrl.startsWith("content://", ignoreCase = true) ||
+            (resolvedStreamUrl.startsWith("/") && !resolvedStreamUrl.startsWith("/api/", ignoreCase = true))
         return AudioTrack(
             id = id,
             title = title,
@@ -49,38 +49,53 @@ data class UnifiedTrack(
 
     /**
      * Resolves stream URL based on source per ТЗ Section 4:
-     * - SoundCloud: /api/soundcloud/tracks/{id}/stream
+     * - SoundCloud: /api/soundcloud/tracks/{id}/stream (always through backend proxy unless offline file)
      * - Audius:     /api/audius/tracks/{id}/stream
      * - Jamendo:    /api/jamendo/tracks/{id}/stream (or direct streamUrl if available)
+     * - YouTube:    direct streamUrl or /api/youtube/tracks/{id}/stream
      * - local:      streamUrl (file path / content URI)
      */
     fun resolveStreamUrl(backendBaseUrl: String = ServerConfig.DEFAULT_BASE_URL): String {
-        if (!streamUrl.isNullOrBlank() && (
-                source == TrackSource.LOCAL ||
-                streamUrl.startsWith("/") ||
-                streamUrl.startsWith("file://") ||
-                streamUrl.startsWith("content://")
+        val base = backendBaseUrl.trimEnd('/')
+        val raw = streamUrl?.trim()
+
+        if (source == TrackSource.LOCAL) {
+            return raw.orEmpty()
+        }
+
+        if (!raw.isNullOrEmpty() && (
+                raw.startsWith("file://", ignoreCase = true) ||
+                raw.startsWith("content://", ignoreCase = true) ||
+                (raw.startsWith("/") && !raw.startsWith("/api/", ignoreCase = true))
             )
         ) {
-            return streamUrl
+            return raw
         }
-        val base = backendBaseUrl.trimEnd('/')
+
+        val isHttpUrl = !raw.isNullOrEmpty() && (
+            raw.startsWith("http://", ignoreCase = true) ||
+            raw.startsWith("https://", ignoreCase = true)
+        )
+
         return when (source) {
-            TrackSource.SOUNDCLOUD -> "$base/api/soundcloud/tracks/$externalId/stream"
-            TrackSource.AUDIUS     -> "$base/api/audius/tracks/$externalId/stream"
-            TrackSource.JAMENDO    -> {
-                // Use direct streamUrl from Jamendo if available (CDN direct link),
-                // otherwise route through backend proxy
-                if (!streamUrl.isNullOrBlank()) streamUrl
-                else "$base/api/jamendo/tracks/$externalId/stream"
+            TrackSource.SOUNDCLOUD -> when {
+                !raw.isNullOrEmpty() && raw.startsWith("/api/", ignoreCase = true) -> "$base/${raw.trimStart('/')}"
+                else -> "$base/api/soundcloud/tracks/$externalId/stream"
             }
-            TrackSource.LOCAL      -> streamUrl.orEmpty()
-            TrackSource.YOUTUBE    -> {
-                if (!streamUrl.isNullOrBlank() && (streamUrl.startsWith("http://") || streamUrl.startsWith("https://")) && !streamUrl.contains("/api/youtube/tracks/")) {
-                    streamUrl
-                } else {
-                    "$base/api/youtube/tracks/$externalId/stream"
-                }
+            TrackSource.AUDIUS -> when {
+                !raw.isNullOrEmpty() && raw.startsWith("/api/", ignoreCase = true) -> "$base/${raw.trimStart('/')}"
+                else -> "$base/api/audius/tracks/$externalId/stream"
+            }
+            TrackSource.JAMENDO -> when {
+                isHttpUrl -> raw!!
+                !raw.isNullOrEmpty() && raw.startsWith("/api/", ignoreCase = true) -> "$base/${raw.trimStart('/')}"
+                else -> "$base/api/jamendo/tracks/$externalId/stream"
+            }
+            TrackSource.LOCAL -> raw.orEmpty()
+            TrackSource.YOUTUBE -> when {
+                isHttpUrl && !raw!!.contains("/api/youtube/tracks/") -> raw
+                !raw.isNullOrEmpty() && raw.startsWith("/api/", ignoreCase = true) -> "$base/${raw.trimStart('/')}"
+                else -> "$base/api/youtube/tracks/$externalId/stream"
             }
         }
     }

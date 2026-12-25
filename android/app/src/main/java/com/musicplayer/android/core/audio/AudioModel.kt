@@ -51,9 +51,16 @@ data class AudioTrack(
 
         val mediaItemBuilder = MediaItem.Builder()
             .setMediaId(id)
-            .setCustomCacheKey(id)
             .setMediaMetadata(metadata)
-        if (effectiveUriString.startsWith("/")) {
+        // Do not set a single customCacheKey for SoundCloud HLS streams: segments (init.mp4, data*.m4s)
+        // would collide under one cache key and cause parsing/Source errors.
+        if (!id.startsWith("soundcloud_")) {
+            mediaItemBuilder.setCustomCacheKey(id)
+        }
+        if (!isLocal && effectiveUriString.startsWith("/api/")) {
+            val resolvedHttpUri = "${com.musicplayer.android.core.network.ServerConfig.DEFAULT_BASE_URL.trimEnd('/')}$effectiveUriString"
+            mediaItemBuilder.setUri(resolvedHttpUri)
+        } else if (effectiveUriString.startsWith("/")) {
             val file = java.io.File(effectiveUriString)
             val fileUri = Uri.fromFile(file) ?: Uri.parse(file.toURI().toASCIIString())
             mediaItemBuilder.setUri(fileUri)

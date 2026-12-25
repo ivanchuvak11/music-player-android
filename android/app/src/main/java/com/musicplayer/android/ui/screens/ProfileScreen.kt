@@ -38,7 +38,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +52,7 @@ import com.musicplayer.android.R
 import com.musicplayer.android.core.audio.AudioCacheManager
 import com.musicplayer.android.core.audio.AudioEffectsState
 import com.musicplayer.android.core.network.AppUpdateManager
+import com.musicplayer.android.core.overlay.OverlayPillService
 import com.musicplayer.android.ui.theme.AppAppearanceStore
 import com.musicplayer.android.ui.theme.AppearanceSettings
 import com.musicplayer.android.ui.theme.DarkRefTheme
@@ -101,6 +105,65 @@ fun ProfileScreen(
     var showLogoutConfirm by remember { mutableStateOf(false) }
     val appearance = AppAppearanceStore.settings
     val appVersionName = remember { AppUpdateManager.getCurrentVersionName(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var overlayEnabled by remember {
+        mutableStateOf(OverlayPillService.isEnabled(context) && OverlayPillService.canDrawOverlays(context))
+    }
+    var pendingOverlayEnable by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val hasPermission = OverlayPillService.canDrawOverlays(context)
+                if (pendingOverlayEnable && hasPermission) {
+                    OverlayPillService.setEnabled(context, true)
+                    OverlayPillService.startIfEnabled(context)
+                    overlayEnabled = true
+                    pendingOverlayEnable = false
+                    Toast.makeText(
+                        context,
+                        "Острівець увімкнено! Згорни застосунок, щоб побачити",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    overlayEnabled = OverlayPillService.isEnabled(context) && hasPermission
+                    if (!hasPermission) {
+                        pendingOverlayEnable = false
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val toggleOverlay: (Boolean) -> Unit = { wanted ->
+        if (wanted) {
+            if (OverlayPillService.canDrawOverlays(context)) {
+                OverlayPillService.setEnabled(context, true)
+                OverlayPillService.startIfEnabled(context)
+                overlayEnabled = true
+                Toast.makeText(
+                    context,
+                    "Острівець увімкнено! Згорни застосунок, щоб побачити",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                pendingOverlayEnable = true
+                Toast.makeText(
+                    context,
+                    "Дозволь «Показувати поверх інших додатків» і повернись",
+                    Toast.LENGTH_LONG
+                ).show()
+                context.startActivity(OverlayPillService.permissionIntent(context))
+            }
+        } else {
+            pendingOverlayEnable = false
+            OverlayPillService.setEnabled(context, false)
+            OverlayPillService.stop(context)
+            overlayEnabled = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         cacheSizeBytes = withContext(Dispatchers.IO) { onGetAudioCacheSizeBytes() }
@@ -568,6 +631,28 @@ fun ProfileScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    // Floating Overlay Pill (Dynamic Island)
+                    MinimalMenuRow(
+                        icon = Icons.Rounded.PictureInPictureAlt,
+                        iconTint = if (overlayEnabled) DarkRefTheme.AccentMint else DarkRefTheme.TextSecondary,
+                        title = "Острівець",
+                        subtitle = if (overlayEnabled) {
+                            "Увімкнено • видно коли додаток згорнуто"
+                        } else {
+                            "Міні-плеєр поверх інших додатків"
+                        },
+                        subtitleColor = if (overlayEnabled) DarkRefTheme.AccentMint else DarkRefTheme.TextSecondary,
+                        trailing = {
+                            Switch(
+                                checked = overlayEnabled,
+                                onCheckedChange = toggleOverlay
+                            )
+                        },
+                        onClick = { toggleOverlay(!overlayEnabled) }
+                    )
+
+                    MinimalRowDivider()
+
                     // Equalizer
                     val eqStatus = if (audioEffectsState.isEnabled) {
                         "Увімкнено • ${audioEffectsState.currentPreset}"

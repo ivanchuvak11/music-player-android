@@ -18,10 +18,15 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.musicplayer.android.MainActivity
@@ -114,12 +119,17 @@ class MusicPlayerService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val attemptedSoundCloudFallbackIds = HashSet<String>()
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         PlaybackSettingsStore.init(this)
         activeInstance = this
+        // Purge any stale #EXTM3U entries cached under soundcloud_* keys by previous builds
+        serviceScope.launch(Dispatchers.IO) {
+            AudioCacheManager.evictSoundCloudPoisonedCache(this@MusicPlayerService)
+        }
         // C1 FIX: Pass cache DataSource DIRECTLY to constructor so caching actually works
         val baseCacheDataSourceFactory = AudioCacheManager.buildCacheDataSourceFactory(this)
 
@@ -204,18 +214,16 @@ class MusicPlayerService : MediaSessionService() {
                         val artist = cachedEntity?.artist ?: indexedMeta?.second
 
                         if (!title.isNullOrBlank()) {
-                            val searchQuery = "${artist.orEmpty()} $title".trim()
                             val searchResults = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                                YouTubeExtractorService.search(searchQuery, limit = 1)
+                                YouTubeExtractorService.searchForFallback(title, artist.orEmpty(), limit = 5)
                             }
-                            val best = searchResults.firstOrNull()
-                            if (best != null) {
-                                val ytStreamUrl = YouTubeExtractorService.resolveAudioStreamUrlSync(best.externalId)
+                            for (candidate in searchResults) {
+                                val ytStreamUrl = YouTubeExtractorService.resolveAudioStreamUrlSync(candidate.externalId)
                                 if (!ytStreamUrl.isNullOrBlank()) {
-                                    Log.i("MusicPlayerService", "Resolved fallback stream for '$searchQuery': $ytStreamUrl")
+                                    Log.i("MusicPlayerService", "Resolved fallback stream for '$title': $ytStreamUrl")
                                     return@Resolver dataSpec.buildUpon()
                                         .setUri(Uri.parse(ytStreamUrl))
-                                        .setKey("youtube_${best.externalId}")
+                                        .setKey("youtube_${candidate.externalId}")
                                         .build()
                                 }
                             }
@@ -227,7 +235,49 @@ class MusicPlayerService : MediaSessionService() {
             }
         )
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(resolvingDataSourceFactory)
+        val progressiveMediaSourceFactory = DefaultMediaSourceFactory(resolvingDataSourceFactory)
+        val hlsHttpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15000)
+            .setReadTimeoutMs(15000)
+        val hlsMediaSourceFactory = HlsMediaSource.Factory(hlsHttpDataSourceFactory)
+            .setAllowChunklessPreparation(true)
+
+        val mediaSourceFactory = object : MediaSource.Factory {
+            override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider): MediaSource.Factory {
+                progressiveMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                hlsMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                return this
+            }
+
+            override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: LoadErrorHandlingPolicy): MediaSource.Factory {
+                progressiveMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                hlsMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                return this
+            }
+
+            override fun getSupportedTypes(): IntArray {
+                return progressiveMediaSourceFactory.supportedTypes
+            }
+
+            override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+                val uriStr = mediaItem.localConfiguration?.uri?.toString().orEmpty()
+                val isSoundCloudId = mediaItem.mediaId.startsWith("soundcloud_")
+                val isBackendSoundCloudStream = uriStr.contains("/api/soundcloud/", ignoreCase = true)
+                if (isSoundCloudId && isBackendSoundCloudStream && !uriStr.startsWith("file://")) {
+                    val safeFileName = mediaItem.mediaId.replace(Regex("[^a-zA-Z0-9_-]"), "_") + ".mp3"
+                    val offlineFile = File(TrackDownloadManager.getOfflineTracksDirectory(this@MusicPlayerService), safeFileName)
+                    if (offlineFile.exists() && offlineFile.length() >= 51_200L) {
+                        val offlineItem = mediaItem.buildUpon().setUri(Uri.fromFile(offlineFile)).build()
+                        return progressiveMediaSourceFactory.createMediaSource(offlineItem)
+                    }
+                    // Play unencrypted SoundCloud HLS (.m3u8 + fMP4 segments) natively via HlsMediaSource
+                    return hlsMediaSourceFactory.createMediaSource(mediaItem)
+                }
+                return progressiveMediaSourceFactory.createMediaSource(mediaItem)
+            }
+        }
 
         val audioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -238,10 +288,11 @@ class MusicPlayerService : MediaSessionService() {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 10_000,
-                /* maxBufferMs = */ 30_000,
+                /* maxBufferMs = */ 15_000,
                 /* bufferForPlaybackMs = */ 250,
                 /* bufferForPlaybackAfterRebufferMs = */ 500
             )
+            .setTargetBufferBytes(2 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -319,25 +370,108 @@ class MusicPlayerService : MediaSessionService() {
                 if (mediaItem?.mediaId != recoveredExpiredMediaId) {
                     recoveredExpiredMediaId = null
                 }
+                val activeId = mediaItem?.mediaId
+                if (activeId != null) {
+                    attemptedSoundCloudFallbackIds.retainAll(setOf(activeId))
+                }
                 syncWidgetFromPlayer(player)
             }
 
-            override fun onPlayerError(error: PlaybackException) {
-                if (!isExpiredStreamPlaybackError(error)) {
-                    clearBootstrapForeground(stopForegroundIfNotPlaying = true)
-                    return
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                val currentItem = player.currentMediaItem ?: return
+                if (!currentItem.mediaId.startsWith("soundcloud_")) return
+                if (tracks.groups.isEmpty()) return
+                val hasAudioGroup = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
+                val hasSelectedAudioGroup = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+                // FairPlay DRM (SAMPLE-AES / skd://) often drops audio silently instead of throwing onPlayerError.
+                if (hasAudioGroup && !hasSelectedAudioGroup) {
+                    triggerSoundCloudYoutubeFallback(player, currentItem, "unsupported_drm_audio_track")
                 }
+            }
+
+            private fun triggerSoundCloudYoutubeFallback(
+                activePlayer: ExoPlayer,
+                currentItem: MediaItem,
+                reason: String
+            ): Boolean {
+                val uriStr = currentItem.localConfiguration?.uri?.toString().orEmpty()
+                if (!currentItem.mediaId.startsWith("soundcloud_") ||
+                    uriStr.startsWith("file://") ||
+                    uriStr.startsWith("content://") ||
+                    uriStr.contains("googlevideo.com", ignoreCase = true) ||
+                    !attemptedSoundCloudFallbackIds.add(currentItem.mediaId)
+                ) {
+                    return false
+                }
+                val mediaId = currentItem.mediaId
+                val resumePos = activePlayer.currentPosition.coerceAtLeast(0L)
+                val shouldPlay = activePlayer.playWhenReady
+                val index = activePlayer.currentMediaItemIndex.coerceAtLeast(0)
+                val title = currentItem.mediaMetadata.title?.toString().orEmpty()
+                val artist = currentItem.mediaMetadata.artist?.toString().orEmpty()
+
+                Log.w("MusicPlayerService", "SoundCloud stream fallback ($reason) for $mediaId; trying YouTube for '$artist - $title'")
+                serviceScope.launch(Dispatchers.IO) {
+                    AudioCacheManager.evictKey(this@MusicPlayerService, currentItem.mediaId)
+                    var resolvedYtUrl: String? = null
+                    var resolvedYtId: String? = null
+                    if (title.isNotBlank()) {
+                        val candidates = YouTubeExtractorService.searchForFallback(title, artist, limit = 5)
+                        for (cand in candidates) {
+                            val ytUrl = YouTubeExtractorService.resolveAudioStreamUrlSync(cand.externalId)
+                            if (!ytUrl.isNullOrBlank()) {
+                                resolvedYtUrl = ytUrl
+                                resolvedYtId = cand.externalId
+                                break
+                            }
+                        }
+                    }
+                    withContext(Dispatchers.Main) {
+                        if (resolvedYtUrl != null && resolvedYtId != null &&
+                            activePlayer.currentMediaItemIndex == index &&
+                            activePlayer.currentMediaItem?.mediaId == currentItem.mediaId
+                        ) {
+                            val replacement = currentItem.buildUpon()
+                                .setUri(Uri.parse(resolvedYtUrl))
+                                .setCustomCacheKey("youtube_$resolvedYtId")
+                                .build()
+                            activePlayer.replaceMediaItem(index, replacement)
+                            activePlayer.seekTo(index, resumePos)
+                            activePlayer.prepare()
+                            if (shouldPlay) {
+                                activePlayer.play()
+                            }
+                        } else {
+                            clearBootstrapForeground(stopForegroundIfNotPlaying = true)
+                        }
+                    }
+                }
+                return true
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
                 val currentItem = player.currentMediaItem ?: run {
                     clearBootstrapForeground(stopForegroundIfNotPlaying = true)
                     return
                 }
                 val uriStr = currentItem.localConfiguration?.uri?.toString().orEmpty()
+                val mediaId = currentItem.mediaId.ifBlank { uriStr }
+
+                // Seamless SoundCloud -> YouTube fallback when native HLS fails
+                // (e.g. encrypted SAMPLE-AES / FairPlay DRM, 404/block, or manifest parse failure).
+                if (triggerSoundCloudYoutubeFallback(player, currentItem, "error_${error.errorCode}")) {
+                    return
+                }
+
+                if (!isExpiredStreamPlaybackError(error)) {
+                    clearBootstrapForeground(stopForegroundIfNotPlaying = true)
+                    return
+                }
                 if (uriStr.startsWith("content://") || uriStr.startsWith("file://")) {
                     clearBootstrapForeground(stopForegroundIfNotPlaying = true)
                     return
                 }
 
-                val mediaId = currentItem.mediaId.ifBlank { uriStr }
                 if (mediaId == recoveredExpiredMediaId) {
                     clearBootstrapForeground(stopForegroundIfNotPlaying = true)
                     return
@@ -956,8 +1090,8 @@ class MusicPlayerService : MediaSessionService() {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return true
         return try {
             val client = NetworkClient.getExternalOkHttpClient(this).newBuilder()
-                .connectTimeout(1200, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .readTimeout(1200, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .connectTimeout(3000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .readTimeout(3000, java.util.concurrent.TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .build()
             val request = okhttp3.Request.Builder()
@@ -966,7 +1100,25 @@ class MusicPlayerService : MediaSessionService() {
                 .header("Range", "bytes=0-1024")
                 .build()
             client.newCall(request).execute().use { response ->
-                response.code in 200..399
+                if (response.code !in 200..399) return@use false
+                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                // Reject HLS playlists (.m3u8), HTML error pages, and JSON responses so
+                // ResolvingDataSource falls back cleanly instead of feeding text to ProgressiveMediaSource.
+                if (contentType.contains("mpegurl") ||
+                    contentType.contains("text/html") ||
+                    contentType.contains("application/json")
+                ) {
+                    return@use false
+                }
+                val headBytes = response.body?.source()?.let { source ->
+                    source.request(128)
+                    source.buffer.clone().readUtf8(minOf(source.buffer.size, 128L))
+                }.orEmpty()
+                val trimmedHead = headBytes.trimStart()
+                if (trimmedHead.startsWith("#EXTM3U") || trimmedHead.contains("#EXT-X-KEY", ignoreCase = true)) {
+                    return@use false
+                }
+                true
             }
         } catch (e: Exception) {
             false

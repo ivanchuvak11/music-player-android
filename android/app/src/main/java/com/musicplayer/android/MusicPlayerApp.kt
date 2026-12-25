@@ -25,11 +25,10 @@ class MusicPlayerApp : Application(), ImageLoaderFactory {
             defaultHandler?.uncaughtException(thread, throwable)
         }
 
-        // Core Optimization: Warm up client-side YouTube extractor & clean temp artifacts on IO thread
+        // Core Optimization: Clean temp artifacts on IO thread; YouTubeExtractor initializes lazily on demand
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             com.musicplayer.android.core.audio.AudioCacheManager.cleanupOrphanTmpFiles(this@MusicPlayerApp)
             com.musicplayer.android.core.network.AppUpdateManager.cleanupOldUpdateApk(this@MusicPlayerApp)
-            com.musicplayer.android.core.audio.YouTubeExtractorService.init()
         }
     }
 
@@ -39,13 +38,13 @@ class MusicPlayerApp : Application(), ImageLoaderFactory {
             .crossfade(false)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.14)
+                    .maxSizePercent(0.06)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(32L * 1024 * 1024)
+                    .maxSizeBytes(20L * 1024 * 1024)
                     .build()
             }
             .components {
@@ -58,12 +57,14 @@ class MusicPlayerApp : Application(), ImageLoaderFactory {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             try {
                 Coil.imageLoader(this).memoryCache?.clear()
-                com.musicplayer.android.core.audio.AudioArtworkFetcher.clearCache()
-                com.musicplayer.android.core.audio.YouTubeExtractorService.trimMemory()
-                com.musicplayer.android.core.audio.AutoplayService.clearCache()
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                    com.musicplayer.android.core.audio.AudioArtworkFetcher.clearCache()
+                    com.musicplayer.android.core.audio.YouTubeExtractorService.trimMemory()
+                    com.musicplayer.android.core.audio.AutoplayService.clearCache()
+                }
             } catch (_: Throwable) {
                 // Non-fatal
             }
